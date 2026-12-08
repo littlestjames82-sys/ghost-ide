@@ -38,8 +38,8 @@ ck("RAIL agent git surface includes tags, read-only",
    toolBody.includes('fetch("/api/git/tags")') &&
    !toolBody.includes('"/api/git/tag"') &&
    !toolBody.includes('"/api/git/amend"'));
-ck("RAIL mutating tag/amend routes keep exactly one caller each",
-   (src.split('postJson("/api/git/tag"').length - 1) === 1 &&
+ck("RAIL mutating tag/amend routes keep exactly their known callers (tag: git UI + v3.49 release wizard; amend: git UI)",
+   (src.split('postJson("/api/git/tag"').length - 1) === 2 &&
    (src.split('"/api/git/amend"').length - 1) === 1);
 const diagBody = src.slice(src.indexOf("async function refreshDiagnostics"),
   src.indexOf("async function saveFile"));

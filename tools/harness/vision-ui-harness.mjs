@@ -1,4 +1,4 @@
-// v3.48.0 Vision in chat.
+// v3.49.0 Vision in chat.
 //
 // Static pins over the web sources and both servers,
 // plus a live drive of the extracted @@VISION@@
@@ -181,12 +181,12 @@ ck("VISION phone: the system file picker is " +
    !manifestXml.includes("READ_MEDIA_IMAGES") &&
    count(manifestXml, "<uses-permission") === 8);
 ck("VISION versions: manifest + both servers at " +
-   "3.48.0 / 247",
-   manifestXml.includes('android:versionName="3.48.0"') &&
-   manifestXml.includes('android:versionCode="247"') &&
-   serverPy.includes('APP_VERSION = "3.48.0"') &&
+   "3.49.0 / 248",
+   manifestXml.includes('android:versionName="3.49.0"') &&
+   manifestXml.includes('android:versionCode="248"') &&
+   serverPy.includes('APP_VERSION = "3.49.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.48.0";'));
+     'static final String VERSION = "3.49.0";'));
 ck("VISION census: no new routes on either " +
    "server (206 desktop / 142 Java)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 206 &&

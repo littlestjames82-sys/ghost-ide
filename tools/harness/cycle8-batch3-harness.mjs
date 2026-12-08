@@ -40,8 +40,8 @@ ck("I14 Amend button confirms with what will happen",
 ck("I15 agent GIT verbs include tags at both parser sites",
    (src.split("branches|stash|tags").length - 1) >= 2 &&
    src.includes('if (act.what === "tags")'));
-ck("I15 mutating tag/amend routes have exactly one caller each (the UI)",
-   (src.split('postJson("/api/git/tag"').length - 1) === 1 &&
+ck("I15 mutating tag/amend routes have exactly their known callers (tag: the UI + the v3.49 release wizard; amend: the UI)",
+   (src.split('postJson("/api/git/tag"').length - 1) === 2 &&
    (src.split('"/api/git/amend"').length - 1) === 1 &&
    src.includes("async function tagAct("));
 console.log(`RESULT ${passed} passed, ${failed} failed`);

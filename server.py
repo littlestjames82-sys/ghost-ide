@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.48.0"
+APP_VERSION = "3.49.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -9166,7 +9166,25 @@ class Handler(SimpleHTTPRequestHandler):
                 rel = (qs.get("path") or [""])[0]
                 return self.send_json(git_conflict(rel))
             if parsed.path == "/api/git/log":
-                rc, out, err, _ = git_out(["log", "--oneline", "-20"])
+                # v3.49.0: ?since=<ref> serves the
+                # commits since a tag/ref (the release
+                # wizard's changelog source), capped
+                # wider. The ref rides the branch pin
+                # so it can never become a flag or a
+                # range trick.
+                qs = urllib.parse.parse_qs(parsed.query)
+                since = (qs.get("since") or [""])[0].strip()
+                if since:
+                    if not _branch_name_ok(since):
+                        return self.send_json(
+                            {"error": "bad since ref"},
+                            status=400)
+                    rc, out, err, _ = git_out(
+                        ["log", "--oneline", "-200",
+                         since + "..HEAD"])
+                else:
+                    rc, out, err, _ = git_out(
+                        ["log", "--oneline", "-20"])
                 if rc != 0:
                     return self.send_json({"commits": []})
                 commits = []
@@ -9237,15 +9255,25 @@ class Handler(SimpleHTTPRequestHandler):
                 rc, out, err, _ = git_out(
                     ["tag", "--list",
                      "--format=%(refname:short)"
-                     "%09%(objectname:short)"])
+                     "%09%(objectname:short)"
+                     "%09%(creatordate:unix)"])
                 if rc != 0:
                     return self.send_json({"tags": []})
                 tags = []
                 for line in out.splitlines():
                     if not line.strip():
                         continue
-                    nm, _, tgt = line.partition("\t")
-                    tags.append({"name": nm, "target": tgt})
+                    parts = line.split("\t")
+                    tdate = 0
+                    if len(parts) > 2:
+                        try:
+                            tdate = int(parts[2])
+                        except ValueError:
+                            tdate = 0
+                    tags.append({"name": parts[0],
+                                 "target": parts[1]
+                                 if len(parts) > 1 else "",
+                                 "date": tdate})
                 return self.send_json({"tags": tags})
             if parsed.path == "/api/git/diff-all":
                 # Whole-change diff for the AI commit message tool.
@@ -10216,7 +10244,15 @@ class Handler(SimpleHTTPRequestHandler):
                 if not _branch_name_ok(name):
                     raise ValueError("bad tag name")
                 if action == "create":
-                    args = ["tag", name]
+                    # v3.49.0: an optional message makes
+                    # the tag annotated (the release
+                    # wizard's tags carry version + date).
+                    tmsg = (data.get("message") or "").strip()
+                    if tmsg:
+                        args = ["tag", "-a", name, "-m",
+                                tmsg[:500]]
+                    else:
+                        args = ["tag", name]
                     th = (data.get("hash") or "").strip()
                     if th:
                         if not _re_mod.fullmatch(

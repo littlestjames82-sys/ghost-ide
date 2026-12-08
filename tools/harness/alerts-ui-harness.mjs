@@ -126,16 +126,16 @@ ck("ALERTS shell: downloads keep their own " +
    downloadService.includes(
      "Supervision.EXTRA_COMPLETION") &&
    downloadService.includes('"models");'));
-ck("ALERTS shell: manifest at 3.48.0 / 247, still " +
+ck("ALERTS shell: manifest at 3.49.0 / 248, still " +
    "exactly 8 permissions",
-   manifestXml.includes('android:versionName="3.48.0"') &&
-   manifestXml.includes('android:versionCode="247"') &&
+   manifestXml.includes('android:versionName="3.49.0"') &&
+   manifestXml.includes('android:versionCode="248"') &&
    count(manifestXml, "<uses-permission") === 8);
 ck("ALERTS versions: server.py + IdeServer agree " +
-   "on 3.48.0",
-   serverPy.includes('APP_VERSION = "3.48.0"') &&
+   "on 3.49.0",
+   serverPy.includes('APP_VERSION = "3.49.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.48.0";'));
+     'static final String VERSION = "3.49.0";'));
 
 /* ---------- web sources ---------- */
 const blkStart = src.indexOf("/*@@ALERTS@@*/");

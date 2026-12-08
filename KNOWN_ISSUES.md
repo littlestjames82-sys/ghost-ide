@@ -235,6 +235,29 @@ we know about, stated plainly - most are trade-offs, not surprises.
   endpoint, and the first real desktop vision session is
   still owed by reality (it needs the ~2.6 GB download).
 
+## Release wizard (v3.49.0)
+- The wizard detects version sources only at the
+  project root, and only the kinds it knows
+  (package.json, VERSION.json, VERSION/version.txt,
+  pyproject.toml, Cargo.toml, pubspec.yaml,
+  build.gradle/.kts). A version declared anywhere
+  else (a source file constant, a CI config) is not
+  seen and not bumped - the detect screen lists
+  exactly what was found, so the gap is visible.
+- pyproject.toml / Cargo.toml detection takes the
+  first bare `version = "..."` line; a project whose
+  first such line is a dependency pin would be
+  misread - the plan screen shows the exact
+  before -> after per file before anything is
+  applied, and the batch is all-or-nothing.
+- The wizard does not commit. The tag marks HEAD;
+  when the version/changelog edits are uncommitted
+  the tag step says so, because a tag on HEAD does
+  not contain uncommitted work.
+- The wizard never pushes or publishes, by design:
+  it ends at a local annotated tag and shows the
+  push commands for the user to run.
+
 ## Phone build
 - Phone UX (v3.30.0): the editor reacts to the soft
   keyboard through visualViewport - when the keyboard

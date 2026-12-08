@@ -1978,6 +1978,529 @@ try { window.__ghostDepHealth = {
 catch (e) {}
 /*@@DEPHEALTH-END@@*/
 
+/*@@RELEASEWIZ@@*/
+/* v3.49.0 Release wizard. The ceremony this app's
+   own releases taught the hard way - version pins
+   scattered across files that must agree, a
+   changelog entry drafted from the commits since
+   the last tag, a tag to mark it - as one guided
+   flow for the CURRENT project, whoever's it is.
+   The block is pure: detection (which files declare
+   the version, and how to rewrite each one safely),
+   the bump plan, the transactional batch apply
+   (all-or-nothing, with rollback), the changelog
+   drafting (grouped from conventional-commit
+   prefixes when present) and insertion that
+   mirrors the project's own changelog format, and
+   the preflight warnings. The glue fetches through
+   the app's existing endpoints (/api/files,
+   /api/file, /api/git/status|tags|log|tag) and
+   renders the steps.
+   HARD RULE, pinned by the harness: the wizard
+   never pushes and never publishes. It ends at a
+   local annotated tag; the final screen says so
+   and shows the push commands for the user to run
+   themselves. There is deliberately no push call
+   anywhere in this block or its glue. */
+const RW_SOURCE_FILES = [
+  "package.json", "VERSION.json", "VERSION",
+  "version.txt", "pyproject.toml", "Cargo.toml",
+  "pubspec.yaml", "build.gradle",
+  "build.gradle.kts"];
+const RW_GROUPS = [
+  { key: "features", title: "Features" },
+  { key: "fixes", title: "Fixes" },
+  { key: "other", title: "Other changes" }];
+function rwParseSemver(s) {
+  if (typeof s !== "string") return null;
+  const m = s.trim().match(
+    /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!m) return null;
+  return { major: +m[1], minor: +m[2], patch: +m[3],
+           pre: m[4] || "",
+           str: (+m[1]) + "." + (+m[2]) + "." + (+m[3]) +
+             (m[4] ? "-" + m[4] : "") };
+}
+function rwCmpSemver(a, b) {
+  const pa = rwParseSemver(a), pb = rwParseSemver(b);
+  if (!pa || !pb) return 0;
+  for (const k of ["major", "minor", "patch"])
+    if (pa[k] !== pb[k]) return pa[k] < pb[k] ? -1 : 1;
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+function rwBumpVersion(v, kind) {
+  const p = rwParseSemver(v);
+  if (!p) return null;
+  if (kind === "major")
+    return (p.major + 1) + ".0.0";
+  if (kind === "minor")
+    return p.major + "." + (p.minor + 1) + ".0";
+  if (kind === "patch")
+    return p.major + "." + p.minor + "." + (p.patch + 1);
+  return null;
+}
+/* One detector per file kind. detect(text) returns
+   the declared version or null; apply(text, newV)
+   returns the rewritten text, or null when the
+   rewrite cannot be verified - and every apply
+   re-detects its own output, so a rewrite that
+   does not read back as the new version is
+   refused, never shipped. */
+function rwJsonKeyApply(key) {
+  return (text, newV) => {
+    const re = new RegExp('"' + key + '"(\\s*:\\s*")[^"]*(")');
+    if (!re.test(text)) return null;
+    return text.replace(re, '"' + key + '"$1' + newV + '$2');
+  };
+}
+const RW_DETECTORS = {
+  "package.json": {
+    kind: "package.json",
+    detect(text) {
+      try {
+        const d = JSON.parse(text);
+        return typeof d.version === "string"
+          ? d.version : null;
+      } catch (e) { return null; }
+    },
+    apply: rwJsonKeyApply("version"),
+  },
+  "VERSION.json": {
+    kind: "VERSION.json",
+    detect(text) {
+      try {
+        const d = JSON.parse(text);
+        if (typeof d.version === "string")
+          return d.version;
+        if (typeof d.latest === "string")
+          return d.latest;
+        return null;
+      } catch (e) { return null; }
+    },
+    apply(text, newV) {
+      let key = "version";
+      try {
+        const d = JSON.parse(text);
+        if (typeof d.version !== "string" &&
+            typeof d.latest === "string")
+          key = "latest";
+      } catch (e) { return null; }
+      return rwJsonKeyApply(key)(text, newV);
+    },
+  },
+  "VERSION": {
+    kind: "VERSION file",
+    detect(text) {
+      const t = (text || "").trim();
+      return /^[^\s]+$/.test(t) && rwParseSemver(t)
+        ? t : null;
+    },
+    apply(text, newV) {
+      return newV + (/\n$/.test(text || "") ? "\n" : "");
+    },
+  },
+  "version.txt": null, /* shares the VERSION detector */
+  "pyproject.toml": {
+    kind: "pyproject.toml",
+    detect(text) {
+      const m = (text || "").match(
+        /^version\s*=\s*"([^"]+)"/m);
+      return m ? m[1] : null;
+    },
+    apply(text, newV) {
+      if (!/^version\s*=\s*"[^"]+"/m.test(text))
+        return null;
+      return text.replace(/^version\s*=\s*"[^"]+"/m,
+        'version = "' + newV + '"');
+    },
+  },
+  "Cargo.toml": {
+    kind: "Cargo.toml",
+    detect(text) {
+      const m = (text || "").match(
+        /^version\s*=\s*"([^"]+)"/m);
+      return m ? m[1] : null;
+    },
+    apply(text, newV) {
+      if (!/^version\s*=\s*"[^"]+"/m.test(text))
+        return null;
+      return text.replace(/^version\s*=\s*"[^"]+"/m,
+        'version = "' + newV + '"');
+    },
+  },
+  "pubspec.yaml": {
+    kind: "pubspec.yaml",
+    detect(text) {
+      const m = (text || "").match(
+        /^version:\s*([0-9][^\s+]*)(?:\+\d+)?\s*$/m);
+      return m ? m[1] : null;
+    },
+    apply(text, newV) {
+      const re = /^(version:\s*)([0-9][^\s+]*)(.*)$/m;
+      if (!re.test(text)) return null;
+      return text.replace(re, (m0, a, _v, rest) =>
+        a + newV + rest);
+    },
+  },
+  "build.gradle": {
+    kind: "build.gradle",
+    detect(text) {
+      let m = (text || "").match(
+        /versionName\s*=?\s*"([^"]+)"/);
+      if (m) return m[1];
+      m = (text || "").match(
+        /^\s*version\s*=\s*"([^"]+)"/m);
+      return m ? m[1] : null;
+    },
+    apply(text, newV) {
+      if (/versionName\s*=?\s*"[^"]+"/.test(text))
+        return text.replace(/versionName\s*=?\s*"[^"]+"/,
+          (m0) => m0.replace(/"[^"]+"/, '"' + newV + '"'));
+      if (/^\s*version\s*=\s*"[^"]+"/m.test(text))
+        return text.replace(/^\s*version\s*=\s*"[^"]+"/m,
+          (m0) => m0.replace(/"[^"]+"/, '"' + newV + '"'));
+      return null;
+    },
+  },
+};
+RW_DETECTORS["version.txt"] = RW_DETECTORS["VERSION"];
+RW_DETECTORS["build.gradle.kts"] =
+  RW_DETECTORS["build.gradle"];
+/* files: [{path, text}] (root-level candidates).
+   Returns the sources that actually declare a
+   parseable version, in RW_SOURCE_FILES order. */
+function rwDetectSources(files) {
+  const out = [];
+  for (const name of RW_SOURCE_FILES) {
+    const f = (files || []).find((x) => x.path === name);
+    if (!f) continue;
+    const det = RW_DETECTORS[name];
+    if (!det) continue;
+    const v = det.detect(f.text || "");
+    if (v && rwParseSemver(v))
+      out.push({ path: name, kind: det.kind,
+                 version: rwParseSemver(v).str,
+                 text: f.text || "" });
+  }
+  return out;
+}
+function rwSourcesAgree(sources) {
+  if (!sources || sources.length < 2) return true;
+  const v0 = sources[0].version;
+  return sources.every((s) => s.version === v0);
+}
+/* The newest tag worth basing a release on: the
+   highest semver tag (v-prefix optional); when no
+   tag parses as semver, the newest by date. */
+function rwLatestTag(tags) {
+  if (!tags || !tags.length) return null;
+  let best = null;
+  for (const t of tags) {
+    if (!rwParseSemver(t.name)) continue;
+    if (!best || rwCmpSemver(t.name, best.name) > 0 ||
+        (rwCmpSemver(t.name, best.name) === 0 &&
+         (t.date || 0) > (best.date || 0)))
+      best = t;
+  }
+  if (best) return best;
+  let byDate = null;
+  for (const t of tags)
+    if (!byDate || (t.date || 0) > (byDate.date || 0))
+      byDate = t;
+  return byDate;
+}
+function rwGroupCommits(commits) {
+  const buckets = { features: [], fixes: [], other: [] };
+  for (const c of commits || []) {
+    const subj = (c.subject || "").trim();
+    if (!subj) continue;
+    const m = subj.match(
+      /^(\w+)(\(([^)]*)\))?(!)?:\s*(.+)$/);
+    let bucket = "other", text = subj;
+    if (m) {
+      const type = m[1].toLowerCase();
+      text = m[5];
+      if (type === "feat") bucket = "features";
+      else if (type === "fix") bucket = "fixes";
+    }
+    buckets[bucket].push(text);
+  }
+  return RW_GROUPS
+    .filter((g) => buckets[g.key].length)
+    .map((g) => ({ key: g.key, title: g.title,
+                   items: buckets[g.key] }));
+}
+function rwGroupsToLines(groups) {
+  const lines = [];
+  for (const g of groups || [])
+    for (const it of g.items) lines.push(it);
+  return lines;
+}
+/* Markdown changelog style, read off the project's
+   own top entry: the heading shape (version and
+   date tokens swapped), the bullet marker, and the
+   group subheadings it uses, if any. */
+function rwDetectMdStyle(text) {
+  const lines = (text || "").split("\n");
+  let headIdx = -1, headLine = "";
+  for (let i = 0; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i]) &&
+        rwParseSemver(
+          (lines[i].match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/) ||
+           [""])[0])) {
+      headIdx = i; headLine = lines[i]; break;
+    }
+  }
+  let bullet = "- ";
+  let groups = null;
+  if (headIdx >= 0) {
+    for (let i = headIdx + 1; i < lines.length; i++) {
+      if (/^##\s+/.test(lines[i])) break;
+      const b = lines[i].match(/^\s*([-*])\s+/);
+      if (b) bullet = b[1] + " ";
+      const g = lines[i].match(/^###\s+(.+?)\s*$/);
+      if (g) {
+        groups = groups || {};
+        const name = g[1];
+        if (/add|feature|new/i.test(name) &&
+            !groups.features) groups.features = name;
+        else if (/fix/i.test(name) && !groups.fixes)
+          groups.fixes = name;
+        else if (!groups.other) groups.other = name;
+      }
+    }
+  }
+  const headingFor = (version, date) => {
+    if (headIdx < 0)
+      return "## [" + version + "] - " + date;
+    let h = headLine.replace(
+      /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/, version);
+    if (/\d{4}-\d{2}-\d{2}/.test(h))
+      h = h.replace(/\d{4}-\d{2}-\d{2}/, date);
+    return h;
+  };
+  return { headingFor, bullet, groups,
+           hasEntry: headIdx >= 0 };
+}
+function rwRenderMdEntry(style, version, date, groups) {
+  const out = [style.headingFor(version, date), ""];
+  const grouped = style.groups &&
+    (groups || []).some((g) => style.groups[g.key]);
+  for (const g of groups || []) {
+    if (grouped) {
+      out.push("### " + (style.groups[g.key] || g.title),
+               "");
+    }
+    for (const it of g.items)
+      out.push(style.bullet + it);
+    out.push("");
+  }
+  return out.join("\n");
+}
+function rwInsertMdEntry(text, entryText) {
+  const lines = (text || "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i]) &&
+        rwParseSemver(
+          (lines[i].match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/) ||
+           [""])[0])) {
+      const before = lines.slice(0, i).join("\n");
+      const after = lines.slice(i).join("\n");
+      return (before ? before.replace(/\n*$/, "\n\n")
+              : "") +
+        entryText.replace(/\n*$/, "\n\n") + after;
+    }
+  }
+  /* No entry yet: the entry goes under the title
+     (the first line), or at the very top. */
+  if (lines.length && /^#\s+/.test(lines[0])) {
+    const rest = lines.slice(1).join("\n")
+      .replace(/^\n+/, "");
+    return lines[0] + "\n\n" +
+      entryText.replace(/\n*$/, "\n\n") + rest;
+  }
+  return entryText.replace(/\n*$/, "\n\n") + (text || "");
+}
+/* JSON changelogs (an entries array, top-level or
+   under "entries" - this app's own shape): the new
+   entry mirrors the previous top entry's keys;
+   version/date filled, list-shaped notes/changes
+   filled with the items, string notes joined. */
+function rwDetectJsonStyle(text) {
+  let data;
+  try { data = JSON.parse(text); }
+  catch (e) { return null; }
+  const entries = Array.isArray(data) ? data
+    : (data && Array.isArray(data.entries)
+       ? data.entries : null);
+  if (!entries) return null;
+  return { data, entries,
+           first: entries[0] || {},
+           indent: ((text || "").match(/\n( +)"/) ||
+                    ["", "  "])[1] };
+}
+function rwRenderJsonEntry(style, version, date,
+                           groups) {
+  const items = rwGroupsToLines(groups);
+  const first = style.first || {};
+  const entry = {};
+  const keys = Object.keys(first);
+  if (!keys.length) {
+    return { version, date, notes: items };
+  }
+  for (const k of keys) {
+    const v = first[k];
+    if (k === "version") entry[k] = version;
+    else if (k === "date") entry[k] = date;
+    else if (Array.isArray(v)) entry[k] = items;
+    else if (k === "notes" || k === "summary" ||
+             k === "title")
+      entry[k] = items.join("\n");
+    else if (typeof v === "string") entry[k] = "";
+    /* non-string scalars are not carried: inventing
+       a value for an unknown field would be worse
+       than leaving the key out. */
+  }
+  if (!("version" in entry)) entry.version = version;
+  return entry;
+}
+function rwInsertJsonEntry(text, entry) {
+  const style = rwDetectJsonStyle(text);
+  if (!style) return null;
+  style.entries.unshift(entry);
+  return JSON.stringify(style.data, null,
+    style.indent) + "\n";
+}
+/* Which changelog the project keeps: CHANGELOG.md
+   first, then changelog.json; neither -> the
+   wizard offers a fresh CHANGELOG.md. */
+function rwChangelogTarget(paths) {
+  const has = (p) => (paths || []).indexOf(p) >= 0;
+  if (has("CHANGELOG.md"))
+    return { path: "CHANGELOG.md", kind: "md",
+             exists: true };
+  if (has("CHANGELOG.json"))
+    return { path: "CHANGELOG.json", kind: "json",
+             exists: true };
+  if (has("changelog.json"))
+    return { path: "changelog.json", kind: "json",
+             exists: true };
+  if (has("changelog.md"))
+    return { path: "changelog.md", kind: "md",
+             exists: true };
+  return { path: "CHANGELOG.md", kind: "md",
+           exists: false };
+}
+/* The bump plan: every source with its exact
+   before -> after, computed up front. A source
+   whose rewrite cannot be verified lands in the
+   plan as an error, and a plan with an error is
+   never applied. */
+function rwPlanEdits(sources, newVersion) {
+  const plan = [];
+  for (const s of sources || []) {
+    const det = RW_DETECTORS[s.path];
+    const afterText = det
+      ? det.apply(s.text, newVersion) : null;
+    const ok = !!afterText &&
+      rwDetectSources([{ path: s.path, text: afterText }])
+        .some((x) => x.version ===
+          rwParseSemver(newVersion).str);
+    plan.push({ path: s.path, kind: s.kind,
+      before: s.version, after: newVersion,
+      beforeText: s.text, afterText: afterText || "",
+      error: ok ? "" : "cannot rewrite " + s.path +
+        " safely - the wizard will not guess at it" });
+  }
+  return plan;
+}
+/* The batch apply: sequential writes through the
+   injected io; the first failure rolls every
+   already-written file back to its before text.
+   All-or-nothing: a plan carrying an error aborts
+   before the first write. */
+async function rwApplyBatch(plan, io) {
+  const bad = (plan || []).find((p) => p.error);
+  if (bad)
+    return { ok: false, phase: "plan",
+             error: bad.error, applied: [],
+             rolledBack: false };
+  const applied = [];
+  for (const p of plan || []) {
+    try {
+      await io.write(p.path, p.afterText);
+      applied.push(p.path);
+    } catch (e) {
+      const rbErrors = [];
+      for (const done of applied.slice().reverse()) {
+        const orig = plan.find((x) => x.path === done);
+        try { await io.write(done, orig.beforeText); }
+        catch (e2) { rbErrors.push(done); }
+      }
+      return { ok: false, phase: "write",
+               error: String((e && e.message) || e),
+               failedPath: p.path, applied,
+               rolledBack: rbErrors.length === 0,
+               rollbackErrors: rbErrors };
+    }
+  }
+  return { ok: true, applied, rolledBack: false };
+}
+function rwWarnings(st) {
+  const w = [];
+  if (st.sourcesDisagree)
+    w.push("Version sources disagree - the bump " +
+      "will align them to the version you pick.");
+  if (st.dirty)
+    w.push("Working tree has uncommitted changes (" +
+      (st.changesCount || 0) + ") - a release " +
+      "usually starts from a clean tree.");
+  if (st.hasTag && st.commitsSince === 0)
+    w.push("No commits since " + st.tagName +
+      " - the changelog entry would be empty.");
+  if (!st.hasTag)
+    w.push("No release tag yet - the changelog " +
+      "draft covers the recent history the server " +
+      "returns.");
+  if (st.testsKnown && !st.testsRun)
+    w.push("Tests have not been run this session.");
+  return w;
+}
+function rwTagName(version) {
+  const p = rwParseSemver(version);
+  if (!p) return "";
+  return "v" + p.str;
+}
+function rwTagMessage(version, date) {
+  return rwTagName(version) + " - " + date;
+}
+/* The final screen, verbatim honesty: what the
+   wizard did, what it deliberately did NOT do, and
+   the commands for the user to run themselves. */
+function rwFinalLines(tagName, branch) {
+  return [
+    "Tag created locally: " + tagName + ".",
+    "Pushing and publishing are yours to run - " +
+      "the wizard never pushes.",
+    "  git push origin " + (branch || "HEAD"),
+    "  git push origin " + tagName];
+}
+try { window.__ghostReleaseWiz = {
+  RW_SOURCE_FILES, RW_GROUPS, rwParseSemver,
+  rwCmpSemver, rwBumpVersion, rwDetectSources,
+  rwSourcesAgree, rwLatestTag, rwGroupCommits,
+  rwGroupsToLines, rwDetectMdStyle,
+  rwRenderMdEntry, rwInsertMdEntry,
+  rwDetectJsonStyle, rwRenderJsonEntry,
+  rwInsertJsonEntry, rwChangelogTarget,
+  rwPlanEdits, rwApplyBatch, rwWarnings,
+  rwTagName, rwTagMessage, rwFinalLines }; }
+catch (e) {}
+/*@@RELEASEWIZ-END@@*/
+
 /*@@JSRUN@@*/
 /* v3.36.0 On-device JavaScript run.
    JavaScript used to run only on the desktop (node);
@@ -12321,6 +12844,7 @@ const I18N = {
   toolPair: { en: "Pair mode", es: "Modo en pareja" },
   toolSync: { en: "LAN sync", es: "Sincronización LAN" },
   toolDepHealth: { en: "Dependency health", es: "Salud de dependencias" },
+  toolRelease: { en: "Release wizard", es: "Asistente de publicación" },
   toolUtils: { en: "Dev utilities", es: "Utilidades de desarrollo" },
   toolBackup: { en: "Encrypted backup", es: "Copia de seguridad cifrada" },
   toolApi: { en: "API client", es: "Cliente API" },
@@ -15937,6 +16461,7 @@ const COMMANDS = [
   { title: "Pair mode", run: () => $("toolPair").click() },
   { title: "LAN sync", run: () => $("toolSync").click() },
   { title: "Dependency health", run: () => $("toolDepHealth").click() },
+  { title: "Release wizard", run: () => $("toolRelease").click() },
   { title: "Dev utilities", run: () => $("toolUtils").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
   { title: "Context lab", run: () => $("toolContext").click() },
@@ -24865,7 +25390,7 @@ const A11Y_PANELS = [
   "diffPanel", "conflictPanel", "keysPanel",
   "quickPanel", "todoPanel", "snipPanel",
   "previewPanel", "tasksPanel", "supervisionPanel",
-  "pluginPanel", "utilsPanel"];
+  "pluginPanel", "utilsPanel", "releasePanel"];
 const A11Y_ROW_CLASSES = [
   "findRow", "todoRow", "taskRow", "snipRow",
   "ctxRow", "ctxTile", "assetCard"];
@@ -27535,6 +28060,471 @@ async function depCopyReport(scan) {
   }
 }
 $("toolDepHealth").onclick = openDepHealth;
+
+/* v3.49.0 Release wizard glue. The @@RELEASEWIZ@@
+   block decides; this glue fetches through the
+   app's existing endpoints (/api/files, /api/file,
+   /api/git/status|tags|log|tag) and renders the
+   steps into releasePanel. Every write goes
+   through /api/file, so each touched file lands
+   in Local History server-side like any save; the
+   bump additionally records a batch (the before
+   texts) in localStorage so the whole bump undoes
+   as one operation. The tag is a LOCAL annotated
+   tag through /api/git/tag. There is no push and
+   no publish anywhere in this flow, by design -
+   the final screen says so and shows the commands
+   for the user to run themselves. */
+const RW_SESSION_START = Date.now();
+let rwState = null;
+function rwDiv(box, text, cls) {
+  const d = document.createElement("div");
+  if (cls) d.className = cls;
+  d.textContent = text;
+  box.appendChild(d);
+  return d;
+}
+function rwBtn(box, label, onclick) {
+  const b = document.createElement("button");
+  b.textContent = label;
+  b.onclick = onclick;
+  box.appendChild(b);
+  return b;
+}
+async function rwReadFile(path) {
+  const r = await fetch("/api/file?path=" +
+    encodeURIComponent(path));
+  const d = await r.json();
+  if (d.error) throw new Error(d.error);
+  return d.content || "";
+}
+async function rwWriteFile(path, text) {
+  const d = await postJson("/api/file",
+    { path, content: text });
+  if (d && d.error) throw new Error(d.error);
+}
+function rwTestsState() {
+  try {
+    const s = JSON.parse(
+      localStorage.getItem("ghostide.lastTests") ||
+      "null");
+    return { known: true,
+             run: !!(s && s.at >= RW_SESSION_START) };
+  } catch (e) { return { known: false, run: false }; }
+}
+function rwBatchKey() {
+  return "ghostide-release-batches:" + depProjectName();
+}
+function rwLoadBatches() {
+  try {
+    return JSON.parse(
+      localStorage.getItem(rwBatchKey()) || "[]");
+  } catch (e) { return []; }
+}
+function rwSaveBatch(batch) {
+  try {
+    const total = batch.files.reduce(
+      (n, f) => n + (f.beforeText || "").length, 0);
+    if (total > 262144) return false;
+    const list = rwLoadBatches();
+    list.unshift(batch);
+    localStorage.setItem(rwBatchKey(),
+      JSON.stringify(list.slice(0, 5)));
+    return true;
+  } catch (e) { return false; }
+}
+function rwToday() {
+  return new Date().toISOString().slice(0, 10);
+}
+async function openReleaseWizard() {
+  hideTools();
+  const box = $("releaseBody");
+  box.textContent = "";
+  $("releasePanel").classList.remove("hidden");
+  rwDiv(box, "Reading this project…", "dim");
+  try {
+    const lr = await fetch("/api/files");
+    const ld = await lr.json();
+    const allPaths = (ld.files || [])
+      .filter((f) => f.type === "file")
+      .map((f) => f.path);
+    const rootPaths = allPaths.filter(
+      (p) => p.indexOf("/") < 0);
+    const files = [];
+    for (const n of RW_SOURCE_FILES)
+      if (rootPaths.indexOf(n) >= 0)
+        files.push({ path: n,
+                     text: await rwReadFile(n) });
+    const sources = rwDetectSources(files);
+    const sr = await fetch("/api/git/status");
+    const status = await sr.json();
+    const tr = await fetch("/api/git/tags");
+    const td = await tr.json();
+    const tags = td.tags || [];
+    const latest = rwLatestTag(tags);
+    let commits = [];
+    if (status.repo) {
+      const url = latest
+        ? "/api/git/log?since=" +
+          encodeURIComponent(latest.name)
+        : "/api/git/log";
+      const cr = await fetch(url);
+      const cd = await cr.json();
+      commits = cd.commits || [];
+    }
+    rwState = { sources, status, tags, latest,
+                commits, allPaths, newVersion: "",
+                plan: null };
+    rwRenderDetect(box);
+  } catch (e) {
+    box.textContent = "";
+    rwDiv(box, "The wizard could not read this " +
+      "project: " + e.message, "dim");
+  }
+}
+function rwRenderDetect(box) {
+  const st = rwState;
+  box.textContent = "";
+  rwDiv(box, "Release wizard — " + depProjectName());
+  if (!st.status.repo) {
+    rwDiv(box, "This workspace is not a git " +
+      "repository. The wizard needs git for the " +
+      "changelog history and the tag, so it stops " +
+      "here.", "dim");
+    return;
+  }
+  if (!st.sources.length) {
+    rwDiv(box, "No version source found at the " +
+      "project root (looked for " +
+      RW_SOURCE_FILES.join(", ") +
+      "). Nothing to bump.", "dim");
+    return;
+  }
+  rwDiv(box, "Version sources:", "dim");
+  for (const s of st.sources)
+    rwDiv(box, "• " + s.path + " (" + s.kind +
+      ") — " + s.version, "rwRow");
+  const agree = rwSourcesAgree(st.sources);
+  const base = st.sources[0].version;
+  if (agree)
+    rwDiv(box, "All sources agree on " + base + ".",
+      "dim");
+  else
+    rwDiv(box, "⚠ Sources DISAGREE — the bump " +
+      "will align every source to the version " +
+      "you pick below.", "dim");
+  rwDiv(box, st.latest
+    ? "Latest tag: " + st.latest.name + " · " +
+      st.commits.length + " commit(s) since"
+    : "No release tags yet · " + st.commits.length +
+      " commit(s) in recent history", "dim");
+  const nChanges = (st.status.changes || []).length;
+  rwDiv(box, nChanges
+    ? "Working tree: " + nChanges +
+      " uncommitted change(s)"
+    : "Working tree: clean", "dim");
+  const ts = rwTestsState();
+  const warns = rwWarnings({
+    sourcesDisagree: !agree, dirty: nChanges > 0,
+    changesCount: nChanges, hasTag: !!st.latest,
+    tagName: st.latest ? st.latest.name : "",
+    commitsSince: st.commits.length,
+    testsKnown: ts.known, testsRun: ts.run });
+  for (const w of warns)
+    rwDiv(box, "⚠ " + w, "dim");
+  rwDiv(box, "New version:", "dim");
+  const input = document.createElement("input");
+  input.type = "text";
+  input.id = "rwVersionInput";
+  input.setAttribute("aria-label", "New version");
+  input.value = rwBumpVersion(base, "patch") || "";
+  box.appendChild(input);
+  const kinds = [["patch", "Patch"],
+                 ["minor", "Minor"],
+                 ["major", "Major"]];
+  for (const [kind, label] of kinds)
+    rwBtn(box, label + " → " +
+      (rwBumpVersion(base, kind) || "?"),
+      () => { input.value =
+        rwBumpVersion(base, kind) || ""; });
+  if (!agree) {
+    const seen = [];
+    for (const s of st.sources) {
+      if (seen.indexOf(s.version) >= 0) continue;
+      seen.push(s.version);
+      rwBtn(box, "Align to " + s.version,
+        () => { input.value = s.version; });
+    }
+  }
+  rwBtn(box, "Continue →", () => rwRenderPlan(box));
+  const batches = rwLoadBatches();
+  if (batches.length)
+    rwBtn(box, "Undo last bump (v" +
+      batches[0].version + ")",
+      () => rwUndoBatch(box));
+}
+function rwRenderPlan(box) {
+  const st = rwState;
+  const input = $("rwVersionInput");
+  const v = input ? input.value.trim() : "";
+  if (!rwParseSemver(v)) {
+    rwDiv(box, "⚠ \"" + v + "\" is not a version " +
+      "the wizard can use (want X.Y.Z).", "dim");
+    return;
+  }
+  st.newVersion = rwParseSemver(v).str;
+  st.plan = rwPlanEdits(st.sources, st.newVersion);
+  box.textContent = "";
+  rwDiv(box, "Bump to " + st.newVersion + " — " +
+    "these files change, all together or not " +
+    "at all:");
+  let blocked = false;
+  for (const p of st.plan) {
+    if (p.error) {
+      blocked = true;
+      rwDiv(box, "✗ " + p.path + ": " + p.error,
+        "dim");
+    } else {
+      rwDiv(box, "• " + p.path + ": " + p.before +
+        " → " + p.after, "rwRow");
+    }
+  }
+  if (blocked) {
+    rwDiv(box, "The bump is blocked: a source " +
+      "cannot be rewritten safely, so nothing " +
+      "will be changed.", "dim");
+    rwBtn(box, "← Back", () => rwRenderDetect(box));
+    return;
+  }
+  rwBtn(box, "Apply bump to " + st.plan.length +
+    " file(s)", () => rwApplyBump(box));
+  rwBtn(box, "← Back", () => rwRenderDetect(box));
+}
+async function rwApplyBump(box) {
+  const st = rwState;
+  const io = { write: (p, t) => rwWriteFile(p, t) };
+  const res = await rwApplyBatch(st.plan, io);
+  box.textContent = "";
+  if (!res.ok) {
+    rwDiv(box, "✗ The bump failed at " +
+      (res.failedPath || "the plan") + ": " +
+      res.error);
+    rwDiv(box, res.rolledBack
+      ? "Rolled back — every file is back to " +
+        "its pre-bump content."
+      : "Rollback itself hit errors in: " +
+        (res.rollbackErrors || []).join(", ") +
+        " — check those files before going on.",
+      "dim");
+    rwBtn(box, "← Start over",
+      () => openReleaseWizard());
+    return;
+  }
+  const saved = rwSaveBatch({
+    at: Date.now(), version: st.newVersion,
+    files: st.plan.map((p) => ({
+      path: p.path, beforeText: p.beforeText })) });
+  rwDiv(box, "✓ Version bumped to " +
+    st.newVersion + " in " + res.applied.length +
+    " file(s). Each write is in Local History" +
+    (saved ? ", and the bump can be undone as " +
+      "one batch from this wizard." : "."));
+  rwDiv(box, "Reopen any of those files if they " +
+    "are open in the editor, to see the change.",
+    "dim");
+  rwBtn(box, "Continue to changelog →",
+    () => rwRenderChangelog(box));
+}
+function rwRenderChangelog(box) {
+  const st = rwState;
+  box.textContent = "";
+  const target = rwChangelogTarget(st.allPaths);
+  st.clTarget = target;
+  rwDiv(box, "Changelog — " + target.path +
+    (target.exists ? "" : " (will be created)"));
+  rwDiv(box, "Drafted from " + st.commits.length +
+    " commit(s)" + (st.latest
+      ? " since " + st.latest.name : "") +
+    ". Edit it before saving.", "dim");
+  const groups = rwGroupCommits(st.commits);
+  const ta = document.createElement("textarea");
+  ta.id = "rwClDraft";
+  ta.rows = 12;
+  ta.setAttribute("aria-label", "Changelog entry draft");
+  box.appendChild(ta);
+  (async () => {
+    try {
+      const existing = target.exists
+        ? await rwReadFile(target.path) : "";
+      st.clExisting = existing;
+      if (target.kind === "md") {
+        const style = rwDetectMdStyle(existing);
+        ta.value = rwRenderMdEntry(style,
+          st.newVersion, rwToday(), groups);
+      } else {
+        ta.value = rwGroupsToLines(groups)
+          .join("\n");
+      }
+    } catch (e) {
+      rwDiv(box, "Could not read " + target.path +
+        ": " + e.message, "dim");
+    }
+  })();
+  rwBtn(box, "Save changelog",
+    () => rwSaveChangelog(box, ta));
+  rwBtn(box, "Skip changelog →",
+    () => rwRenderTag(box));
+}
+async function rwSaveChangelog(box, ta) {
+  const st = rwState;
+  const target = st.clTarget;
+  try {
+    let newText;
+    if (target.kind === "md") {
+      newText = target.exists
+        ? rwInsertMdEntry(st.clExisting || "",
+            ta.value)
+        : "# Changelog\n\n" + ta.value;
+    } else {
+      const style = rwDetectJsonStyle(
+        st.clExisting || "");
+      if (!style) {
+        rwDiv(box, "✗ " + target.path + " is not " +
+          "in an entries shape the wizard " +
+          "recognizes — skipping is safest.",
+          "dim");
+        return;
+      }
+      const items = ta.value.split("\n")
+        .map((l) => l.trim()).filter(Boolean);
+      const entry = rwRenderJsonEntry(style,
+        st.newVersion, rwToday(),
+        [{ key: "other", title: "Other changes",
+           items }]);
+      newText = rwInsertJsonEntry(
+        st.clExisting || "", entry);
+      if (!newText) throw new Error(
+        "could not insert the entry");
+    }
+    await rwWriteFile(target.path, newText);
+    rwDiv(box, "✓ Changelog saved to " +
+      target.path + " (previous version kept in " +
+      "Local History).");
+    rwBtn(box, "Continue to tag →",
+      () => rwRenderTag(box));
+  } catch (e) {
+    rwDiv(box, "✗ Saving the changelog failed: " +
+      e.message, "dim");
+  }
+}
+async function rwRenderTag(box) {
+  const st = rwState;
+  box.textContent = "";
+  const tagName = rwTagName(st.newVersion);
+  rwDiv(box, "Tag this release?");
+  rwDiv(box, "An annotated git tag " + tagName +
+    " will be created LOCALLY, with the message " +
+    "\"" + rwTagMessage(st.newVersion, rwToday()) +
+    "\".", "dim");
+  try {
+    const sr = await fetch("/api/git/status");
+    const now = await sr.json();
+    const dirtyPaths = (now.changes || [])
+      .map((c) => c.path);
+    const touched = st.plan
+      .map((p) => p.path)
+      .filter((p) => dirtyPaths.indexOf(p) >= 0);
+    if (touched.length)
+      rwDiv(box, "⚠ Your version/changelog edits " +
+        "are uncommitted (" + touched.join(", ") +
+        ") — the tag will mark the current HEAD " +
+        "commit. Commit them first if the tag " +
+        "should contain them.", "dim");
+  } catch (e) { /* the offer stands without it */ }
+  rwBtn(box, "Create tag " + tagName,
+    () => rwCreateTag(box, tagName));
+  rwBtn(box, "Finish without a tag",
+    () => rwRenderFinal(box, ""));
+}
+async function rwCreateTag(box, tagName) {
+  const st = rwState;
+  try {
+    const d = await postJson("/api/git/tag", {
+      action: "create", name: tagName,
+      message: rwTagMessage(st.newVersion,
+        rwToday()) });
+    if (d && d.error) throw new Error(d.error);
+    rwRenderFinal(box, tagName);
+  } catch (e) {
+    rwDiv(box, "✗ Creating the tag failed: " +
+      e.message, "dim");
+  }
+}
+function rwRenderFinal(box, tagName) {
+  const st = rwState;
+  box.textContent = "";
+  rwDiv(box, "✓ Release " + st.newVersion +
+    " prepared.");
+  if (tagName) {
+    for (const line of rwFinalLines(tagName,
+        st.status.branch || ""))
+      rwDiv(box, line, "rwRow");
+  } else {
+    rwDiv(box, "No tag created. Pushing and " +
+      "publishing are yours to run - the wizard " +
+      "never pushes.", "dim");
+  }
+  const batches = rwLoadBatches();
+  if (batches.length)
+    rwBtn(box, "Undo the version bump (v" +
+      batches[0].version + ")",
+      () => rwUndoBatch(box));
+  rwBtn(box, "Done", () => {
+    $("releasePanel").classList.add("hidden");
+  });
+}
+async function rwUndoBatch(box) {
+  const batches = rwLoadBatches();
+  if (!batches.length) return;
+  const batch = batches[0];
+  try {
+    const plan = [];
+    for (const f of batch.files) {
+      let cur = "";
+      try { cur = await rwReadFile(f.path); }
+      catch (e) { cur = ""; }
+      plan.push({ path: f.path, kind: "",
+        before: "", after: batch.version,
+        beforeText: cur, afterText: f.beforeText,
+        error: "" });
+    }
+    const res = await rwApplyBatch(plan,
+      { write: (p, t) => rwWriteFile(p, t) });
+    if (!res.ok)
+      throw new Error(res.error ||
+        "restore failed");
+    batches.shift();
+    try {
+      localStorage.setItem(rwBatchKey(),
+        JSON.stringify(batches));
+    } catch (e) {}
+    box.textContent = "";
+    rwDiv(box, "✓ Bump to v" + batch.version +
+      " undone — " + res.applied.length +
+      " file(s) restored to their pre-bump " +
+      "content (the bumped versions remain in " +
+      "Local History).");
+    rwBtn(box, "Start a new release →",
+      () => openReleaseWizard());
+  } catch (e) {
+    rwDiv(box, "✗ Undo failed: " + e.message,
+      "dim");
+  }
+}
+$("toolRelease").onclick = openReleaseWizard;
+$("releaseClose").onclick = () => {
+  $("releasePanel").classList.add("hidden");
+};
 
 /* ---------------- Roadmap G17: encrypted backup ----------------
    Off by default - nothing happens until you create one.
