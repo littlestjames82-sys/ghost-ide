@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.29.0.apk",
- "notes": "In-app update download + verified install. Download in the update banner now fetches the new APK inside the app and verifies its size and SHA-256 against this manifest before offering Install; a mismatch discards the file and no install is offered, and the browser hand-off remains the fallback. This build adds the REQUEST_INSTALL_PACKAGES permission (8 total), still gated by Android's per-app install setting.",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.30.0.apk",
+ "notes": "Android UX pass: the editor reacts to the soft keyboard through visualViewport (cursor / chat composer scrolled back into view, phone bottom scroll margin), short viewports get compact chrome, split panes keep usable minimum sizes, and the banner / status-bar / split-head buttons join the 40px touch pass. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T04:00:39Z",
- "sha256": "b039856ceeabab4f32b3a3f91e821ad12d5947a9adc6dc15eccead7ca9af3d8e",
- "sizeBytes": 20533938,
- "version": "3.29.0",
- "versionCode": 228
+ "publishedAt": "2026-12-08T04:17:18Z",
+ "sha256": "31afe7ac746369470b992edecfb0fce2ed13cd38465d82a9e89e2ed958f32f50",
+ "sizeBytes": 20533941,
+ "version": "3.30.0",
+ "versionCode": 229
 }

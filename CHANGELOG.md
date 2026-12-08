@@ -2,7 +2,32 @@
 
 GhostIDE desktop and Android ship on one version train. The
 in-app changelog (Settings, then About) carries the full
-196-entry history; this file covers the current run.
+197-entry history; this file covers the current run.
+
+## 3.30.0 — Dec 7, 2026 — Android UX pass: keyboard, landscape, touch
+
+- Keyboard: the editor now listens to visualViewport
+  (the signal that actually moves when the Android soft
+  keyboard opens). On a keyboard-open transition at
+  phone widths, the cursor is scrolled back into view
+  in the editor, and the chat composer is kept visible
+  when it's focused. Phone widths also get a CodeMirror
+  bottom scroll margin (88px), so the cursor line is
+  never flush against the keyboard edge. Desktop is
+  untouched.
+- Landscape: viewports 500px tall or less (a phone in
+  landscape) get compact chrome - slimmer header, tab
+  bar and status bar - so the editor keeps the screen.
+  Split panes keep usable minimum sizes (140px tall
+  stacked, 180px wide side-by-side); the split
+  orientation already followed the viewport and still
+  does.
+- Touch: the update/trust banner buttons, status-bar
+  buttons and split-head buttons (the last measured
+  ~20px) join the 40px phone touch pass. Symbol row
+  and tab close were already there.
+- No permission changes (still 8), no Large File Mode
+  or update-flow changes. Not published: code push only.
 
 ## 3.29.0 — Dec 7, 2026 — In-app update download + verified install
 

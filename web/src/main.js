@@ -321,6 +321,50 @@ try { window.__ghostLargeFile = { LARGE_FILE_THRESHOLD,
 catch (e) {}
 /*@@LARGEFILE-END@@*/
 
+/*@@UXPASS@@*/
+/* v3.30.0 Android UX pass (keyboard / cursor visibility).
+   The phone WebView does not reliably resize the window
+   when the soft keyboard opens - the keyboard can simply
+   overlay the page, and the 100dvh body only helps when
+   the viewport itself actually changes. The reliable
+   in-WebView signal is window.visualViewport: its height
+   drops by roughly the keyboard height when the keyboard
+   opens. This block is the pure decision layer (numbers
+   in, decisions out, like LARGEFILE / APKUPDATE) so the
+   UI harness can extract and drive it directly:
+   - uxIsPhoneWidth: the codebase's existing phone
+     breakpoint (max-width 900px in style.css).
+   - uxKeyboardDrop: how far a visualViewport height
+     reading fell versus the previous one; a drop at or
+     over UX_KEYBOARD_MIN_DROP counts as the keyboard
+     opening (small drops are URL-bar / chrome noise).
+   - uxScrollMarginsFor: the CodeMirror scroll margins
+     for a width - on phone widths the editor keeps a
+     generous bottom margin so the cursor line is never
+     flush against the keyboard edge; on desktop widths
+     it returns null (CodeMirror defaults, unchanged). */
+const UX_PHONE_MAX_WIDTH = 900;
+const UX_KEYBOARD_MIN_DROP = 80;
+function uxIsPhoneWidth(w) {
+  return typeof w === "number" && w <= UX_PHONE_MAX_WIDTH;
+}
+function uxKeyboardDrop(prevH, nowH) {
+  if (typeof prevH !== "number" || typeof nowH !== "number")
+    return 0;
+  return Math.max(0, prevH - nowH);
+}
+function uxKeyboardOpened(prevH, nowH) {
+  return uxKeyboardDrop(prevH, nowH) >= UX_KEYBOARD_MIN_DROP;
+}
+function uxScrollMarginsFor(w) {
+  return uxIsPhoneWidth(w) ? { bottom: 88, top: 16 } : null;
+}
+try { window.__ghostUxPass = { UX_PHONE_MAX_WIDTH,
+  UX_KEYBOARD_MIN_DROP, uxIsPhoneWidth, uxKeyboardDrop,
+  uxKeyboardOpened, uxScrollMarginsFor }; }
+catch (e) {}
+/*@@UXPASS-END@@*/
+
 /* Large-mode indicator + current-doc helpers. These
    live OUTSIDE the pure block above because they touch
    the DOM and the live view. updateLargeChip() is
@@ -415,6 +459,15 @@ function baseExtensions(path, large) {
     bpVersion,
     bpGutter,
     ghostField,
+    /* v3.30.0 UX pass: scroll margins come from the
+       UXPASS pure block (defined above, before this view
+       exists - no TDZ risk). The facet callback runs at
+       scroll time, so it reads the CURRENT width: phone
+       widths get a bottom margin that keeps the cursor
+       line off the keyboard edge; desktop gets null
+       (CodeMirror defaults, unchanged). */
+    EditorView.scrollMargins.of(() =>
+      uxScrollMarginsFor(window.innerWidth)),
     keymap.of([indentWithTab]),
     Prec.high(keymap.of([
       { key: "Tab", run: acceptGhost },
@@ -5932,6 +5985,10 @@ function splitExtensions(path, large) {
        and would otherwise silently miss the cycle. */
     diagComp.of(large ? [] : diagExt()),
     foldComp.of(large ? codeFolding() : foldExt()),
+    /* v3.30.0 UX pass: same scroll margins as the main
+       pane (see baseExtensions). */
+    EditorView.scrollMargins.of(() =>
+      uxScrollMarginsFor(window.innerWidth)),
     keymap.of(foldKeymap),
     langFor(path || ""),
     keymap.of([
@@ -19966,6 +20023,52 @@ window.addEventListener("resize", () => {
     $("chat").style.width = "";
   }
 });
+
+/* v3.30.0 UX pass wiring: the soft keyboard does not
+   reliably resize the window in the phone WebView (it
+   can overlay the page instead), so the resize handler
+   above never fires for it. window.visualViewport is
+   the signal that does move: its height drops by about
+   the keyboard height when the keyboard opens. On a
+   keyboard-open transition at phone widths (decisions
+   from the UXPASS pure block), pull the focused surface
+   back into view: the editor cursor if the editor has
+   focus, the chat composer if it has focus. Desktop
+   widths return immediately - nothing here changes the
+   desktop layout. The scrollMargins facet (installed in
+   baseExtensions and splitExtensions) does the rest:
+   CodeMirror keeps the cursor line a margin away from
+   the bottom edge on every scroll-into-view. */
+let uxViewportPrevH = null;
+function uxKeepCursorVisible() {
+  try {
+    if (!view || !view.hasFocus) return;
+    view.dispatch({
+      selection: { anchor: view.state.selection.main.head },
+      scrollIntoView: true });
+  } catch (e) { /* visibility is best-effort */ }
+}
+function uxKeepComposerVisible() {
+  try {
+    const ta = $("chatText");
+    if (!ta || document.activeElement !== ta) return;
+    ta.scrollIntoView({ block: "nearest" });
+  } catch (e) { /* visibility is best-effort */ }
+}
+function uxOnViewportResize() {
+  const vv = window.visualViewport;
+  const h = vv ? vv.height : window.innerHeight;
+  const opened = uxKeyboardOpened(uxViewportPrevH, h);
+  uxViewportPrevH = h;
+  if (!opened) return;
+  if (!uxIsPhoneWidth(window.innerWidth)) return;
+  uxKeepCursorVisible();
+  uxKeepComposerVisible();
+}
+if (window.visualViewport)
+  window.visualViewport.addEventListener(
+    "resize", uxOnViewportResize);
+window.addEventListener("resize", uxOnViewportResize);
 
 /* A hardware keyboard announces itself with modifier-key
    chords a touchscreen never sends; when one pairs, offer

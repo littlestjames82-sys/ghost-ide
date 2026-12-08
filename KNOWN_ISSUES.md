@@ -63,6 +63,17 @@ we know about, stated plainly - most are trade-offs, not surprises.
   networks only, and LAN serving is off by default.
 
 ## Phone build
+- Phone UX (v3.30.0): the editor reacts to the soft
+  keyboard through visualViewport - when the keyboard
+  opens at phone widths, the cursor (or the focused
+  chat composer) is scrolled back into view, and a
+  bottom scroll margin keeps the cursor line off the
+  keyboard edge. Short viewports (landscape phones)
+  get compact chrome, split panes keep minimum sizes,
+  and the banner / status-bar / split-head buttons
+  meet the 40px touch minimum like the rest of the
+  phone chrome. These are WebView-level behaviours
+  proven by harness pins, not on a physical phone yet.
 - Updates (v3.29.0): the update banner downloads the new APK
   inside the app and verifies its size and SHA-256 against the
   update manifest before offering Install; a mismatch discards
