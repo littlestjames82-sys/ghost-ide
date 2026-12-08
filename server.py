@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.35.0"
+APP_VERSION = "3.36.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -9714,10 +9714,15 @@ class Handler(SimpleHTTPRequestHandler):
                         ".sh .go .sql .rs)" % (p.suffix or "(none)"))
                 rc, out, err, ms = run_cmd(cmd + [str(p)], WORKSPACE,
                                            timeout=20)
-                return self.send_json({
+                resp = {
                     "ok": True, "code": rc, "stdout": out[-32768:],
                     "stderr": err[-8192:], "ms": ms,
-                    "cmd": " ".join(cmd + [data["path"]])})
+                    "cmd": " ".join(cmd + [data["path"]])}
+                if ext in (".js", ".mjs"):
+                    # v3.36.0: name the engine that ran, the
+                    # way the phone names its built-in one.
+                    resp["engine"] = "JavaScript \u00b7 node"
+                return self.send_json(resp)
             if parsed.path == "/api/git/init":
                 # Roadmap G11: create the repo (the panel's Init
                 # button). Plain `git init` works on every git.

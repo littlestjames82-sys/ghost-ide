@@ -660,6 +660,28 @@ try { window.__ghostSyncSafe = { syncHashMap, syncPlan,
 catch (e) {}
 /*@@SYNCSAFE-END@@*/
 
+/*@@JSRUN@@*/
+/* v3.36.0 On-device JavaScript run.
+   JavaScript used to run only on the desktop (node);
+   the phone build answered "isn't available" for .js
+   files. The phone now runs them on the bundled
+   QuickJS-NG interpreter (IdeServer /api/run spawns
+   qjs as a child process - no bridge, no IDE page
+   context), and the desktop still runs node. Both
+   servers name the engine in the run response
+   ("engine"), and the run pane shows it, the way the
+   formatter names the tool that formatted. This
+   helper is the one place that label is composed. */
+function jsRunTitle(d) {
+  let t = "$ " + d.cmd + "  \u00b7  exit " + d.code +
+    "  \u00b7  " + d.ms + " ms";
+  if (d && d.engine) t += "  \u00b7  " + d.engine;
+  return t;
+}
+try { window.__ghostJsRun = { jsRunTitle }; }
+catch (e) {}
+/*@@JSRUN-END@@*/
+
 /*@@FORMAT@@*/
 /* v3.33.0 Built-in formatter.
    Format Document / format-on-save used to shell
@@ -5414,8 +5436,7 @@ $("runBtn").onclick = async () => {
       "\n\n(Runs are local and unsandboxed: your machine, your code.)";
     return;
   }
-  $("runTitle").textContent =
-    "$ " + d.cmd + "  ·  exit " + d.code + "  ·  " + d.ms + " ms";
+  $("runTitle").textContent = jsRunTitle(d);
   $("runOut").textContent =
     (d.stdout || "") +
     (d.stderr ? "\n— stderr —\n" + d.stderr : "") || "(no output)";

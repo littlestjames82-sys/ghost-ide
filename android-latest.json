@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.35.0.apk",
- "notes": "Android platform pass: Material You themed icon (adaptive icon with a monochrome layer Android 13+ tints from your wallpaper; legacy icons unchanged), edge-to-edge done properly (native screens pad for the system bars, the IDE page takes the status-bar inset in CSS, keyboard behaviour untouched), and predictive back on Android 13+ with the same in-app back order as before (help, then page history, exit only at the root). No permission changes (still 8), no web bundle changes.",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.36.0.apk",
+ "notes": "JavaScript now runs on the phone: .js/.mjs files run on the bundled QuickJS-NG engine in a separate process (no IDE bridge, no network in the engine), ES modules included; the run pane names the engine that ran. Desktop still runs node. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T06:13:08Z",
- "sha256": "8d820e712a4f5830cf55d34b19dc2716768aba3f8aae9780df7de3ee7c6186a5",
- "sizeBytes": 20588469,
- "version": "3.35.0",
- "versionCode": 234
+ "publishedAt": "2026-12-08T06:35:46Z",
+ "sha256": "865c5a9667726bdad869ed189be1fddbb385e2a1d7f1e49fe497496d176864cc",
+ "sizeBytes": 21170242,
+ "version": "3.36.0",
+ "versionCode": 235
 }

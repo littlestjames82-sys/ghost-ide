@@ -147,6 +147,20 @@ we know about, stated plainly - most are trade-offs, not surprises.
   animation, and inset rendering are shell behaviours
   pinned by harness + compiled-resource checks, not yet
   eyeballed on a physical phone.
+- JavaScript run (v3.36.0): .js/.mjs files run on the
+  phone on the bundled QuickJS-NG 0.18.0 interpreter -
+  a separate child process (no IDE bridge, no page
+  context), workspace as cwd, stdin closed, 20 s
+  timeout, output capped like the Python run. The run
+  pane names the engine that ran (built-in on the
+  phone, node on the desktop). Real limits: it is not
+  Node - no require, no npm modules, no fs/path/Buffer
+  or process APIs, no setTimeout; the system surface
+  is the qjs std/os globals (exposed via --std), ES
+  modules with relative imports work, and the engine
+  has no network APIs at all. Scripts get the os
+  module's file access as the app user - the same
+  exposure the Python run has always had.
 - arm64-v8a only. Older 32-bit phones cannot load the engine.
 - The 3B model wants a phone with ~6 GB RAM or more; on smaller
   phones it may load slowly or be killed by the OS under pressure.
