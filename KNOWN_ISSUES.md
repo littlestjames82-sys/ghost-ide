@@ -180,6 +180,26 @@ we know about, stated plainly - most are trade-offs, not surprises.
   on boot, on every workspace switch and on the widget
   framework's 30-minute period - there is no background
   service watching for changes).
+- Background completion alerts (v3.38.0): when an
+  agent, plan or fix-my-tests run finishes while the
+  app is in the background, a notification names the
+  run and its outcome (never code or chat text) and
+  tapping it opens the finished run's chat; model
+  download notifications tap through to the models
+  panel. Real limits: alerts follow the completion
+  ping's rules - the shared notify switch must be on
+  and the run must have lasted at least 20 seconds,
+  so short runs never alert; nothing posts while the
+  app is on screen or when Android notifications are
+  off for GhostIDE (the Settings background-alerts
+  row reports that state and opens the system
+  settings; the alert path never asks for the
+  permission itself); if Android killed the app
+  during a run, the run stopped with it and there is
+  nothing to alert about - the saved task record is
+  the resume path, as before. Delivery, grouping and
+  tap routing are pinned by harness + JVM decision
+  tests, not yet exercised on a physical phone.
 - arm64-v8a only. Older 32-bit phones cannot load the engine.
 - The 3B model wants a phone with ~6 GB RAM or more; on smaller
   phones it may load slowly or be killed by the OS under pressure.

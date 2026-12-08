@@ -11466,13 +11466,53 @@ $("setSendKey").onchange = (e) => {
 };
 $("setPing").checked = notifyEnabled();
 $("setPing").onchange = (e) => {
-  try { localStorage.setItem("ghostide-notify",
-    e.target.checked ? "1" : "0"); } catch (err) {}
-  if (e.target.checked && "Notification" in window &&
-      Notification.permission === "default")
-    Notification.requestPermission().catch(() => {});
-  refreshNotifyBtn();
+  setNotifyEnabled(e.target.checked);
 };
+/* v3.38.0: the background-alerts checkbox is the
+   same switch as the completion ping (one
+   ghostide-notify key, kept in sync by
+   setNotifyEnabled / refreshNotifyControls): the
+   ping is what the user hears in the app, the alert
+   is what the phone posts when they have walked
+   away. Under it, a row that only exists on the
+   phone when Android has notifications off for
+   GhostIDE: it says so plainly and opens the system
+   screen - the alert path itself never requests the
+   permission at completion time. On desktop the row
+   never shows (no bridge; the browser's own
+   permission prompt belongs to the ping toggle). */
+const setBgAlertsEl = $("setBgAlerts");
+if (setBgAlertsEl) {
+  setBgAlertsEl.checked = notifyEnabled();
+  setBgAlertsEl.onchange = (e) => {
+    setNotifyEnabled(e.target.checked);
+  };
+}
+const bgAlertsPermBtnEl = $("bgAlertsPermBtn");
+if (bgAlertsPermBtnEl) {
+  bgAlertsPermBtnEl.onclick = () => {
+    try {
+      if (window.GhostNative &&
+          window.GhostNative.openNotificationSettings)
+        window.GhostNative.openNotificationSettings();
+    } catch (e) {}
+  };
+}
+function refreshBgAlertsRow() {
+  const row = $("bgAlertsPermRow");
+  if (!row) return;
+  let denied = false;
+  try {
+    denied = !!(window.GhostNative &&
+      window.GhostNative.notificationsGranted &&
+      !window.GhostNative.notificationsGranted());
+  } catch (e) { denied = false; }
+  row.classList.toggle("hidden", !denied);
+}
+refreshBgAlertsRow();
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshBgAlertsRow();
+});
 $("setTimestamps").checked = !!settings.timestamps;
 $("setTimestamps").onchange = (e) => {
   settings.timestamps = e.target.checked;
@@ -16784,6 +16824,40 @@ document.addEventListener("visibilitychange", () => {
 });
 setTimeout(pollApprovalOpen, 1500);
 
+/* v3.38.0: a completion notification's tap lands
+   here. The shell held the finished thing's kind as
+   a one-shot (takeCompletionOpen, the approval
+   flag's pattern); a run kind brings the chat view
+   forward - the finished run's messages, summary
+   and review are already in it - and "models" opens
+   the models panel, which is where a finished
+   download is managed. Polled on the approval
+   landing's beats: once after boot, and on every
+   return to the foreground. */
+function focusCompletion(kind) {
+  if (kind === "models") { openModelsPanel(); return; }
+  if (kind === "agent" || kind === "plan" ||
+      kind === "tests") {
+    const vc = $("viewChat");
+    if (vc) vc.click();
+  }
+}
+function pollCompletionOpen() {
+  try {
+    if (window.GhostNative &&
+        window.GhostNative.takeCompletionOpen) {
+      const kind =
+        window.GhostNative.takeCompletionOpen();
+      if (kind) focusCompletion(kind);
+    }
+  } catch (e) {}
+}
+window.__ghostCompletionFocus = focusCompletion;
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) pollCompletionOpen();
+});
+setTimeout(pollCompletionOpen, 1600);
+
 /* S1: the Tasks panel. Lists the workspace's task
    records, shows one read-only, exports it as a single
    JSON file and imports one from the other platform.
@@ -18832,8 +18906,12 @@ async function runAgent(task, opts) {
       Math.round((Date.now() - agentT0) / 1000) + "s.)");
   }
   agentPillHide();
-  notifyDone("Agent finished",
-    "The agent task ended (" + outcome + ").", agentT0);
+  /* v3.38.0: background completion alert - the run's
+     name is the task itself (the user's own words),
+     the outcome is done/asked vs the rest. */
+  notifyRunDone("agent", task,
+    outcome === "done" || outcome === "asked",
+    agentT0);
   /* Cycle 6 I18: drain the queue - the next task starts
      with fresh priming, like any run. */
   if (agentQueue.length) {
@@ -19102,8 +19180,9 @@ async function runPlan(task) {
     approvals: [], filesChanged: [], checkpoint: null,
     skipped: [] });
   agentPillHide();
-  notifyDone("Plan finished",
-    "The planning run ended (" + outcome + ").", planT0);
+  notifyRunDone("plan", task,
+    outcome === "done" || outcome === "asked",
+    planT0);
 }
 
 async function openAgentReview(review) {
@@ -20246,7 +20325,11 @@ async function runFixLoop() {
           + "The attempt log above shows every round.";
   addMsg("GHOST", "🛠 Fix-my-tests: " + verdict);
   openFixReport(log, verdict, backups, touched);
-  notifyDone("Fix-my-tests finished", verdict, fixT0);
+  /* v3.38.0: the alert carries the run name and the
+     outcome only - the verdict text stays in the
+     chat and the report, where it belongs. */
+  notifyRunDone("tests", "Fix my tests",
+    outcome === "green", fixT0);
 }
 
 function openFixReport(log, verdict, backups, touched) {
@@ -21499,6 +21582,83 @@ try { window.__ghostPing = { pingWorthIt, PING_MIN_MS }; }
 catch (e) {}
 /*@@PING-END@@*/
 
+/*@@ALERTS@@*/
+/* v3.38.0: background completion alerts. When a run
+   finishes and the user has walked away from the
+   phone, the shell posts a system notification; this
+   block owns what the page may tell it. The payload
+   is EXACTLY {kind, name, ok}: the kind of run, the
+   run's name (the user's own task title, else the
+   project name) and whether it finished. It is built
+   from those facts alone, so no code, no chat text
+   and no error string can ride along to a lock
+   screen - the same privacy rule the approval
+   notifications follow natively (Supervision). The
+   shell decides the rest (foreground suppression,
+   permission, grouping, ids) and answers a decision
+   word. On desktop there is no bridge: notifyRunDone
+   falls back to notifyDone's web Notification with
+   the same words (completionWords mirrors the native
+   Supervision text so both platforms read alike). */
+const ALERT_KINDS = ["agent", "plan", "tests"];
+function alertCleanName(s) {
+  return String(s == null ? "" : s)
+    .replace(/\s+/g, " ").trim();
+}
+function completionNameFor(taskTitle, wsPath) {
+  const t = alertCleanName(taskTitle);
+  if (t) return t;
+  const parts = String(wsPath || "").split("/")
+    .filter((x) => x.length);
+  const base = parts.length
+    ? alertCleanName(parts[parts.length - 1]) : "";
+  return base || "Agent task";
+}
+function completionPayload(kind, name, ok) {
+  return {
+    kind: ALERT_KINDS.indexOf(kind) >= 0
+      ? kind : "agent",
+    name: completionNameFor(name, ""),
+    ok: !!ok };
+}
+function completionWords(kind, name, ok) {
+  const what = kind === "plan" ? "Plan run"
+    : kind === "tests" ? "Fix-my-tests run"
+    : kind === "models" ? "Model download"
+    : "Agent run";
+  const nm = completionNameFor(name, "");
+  return {
+    title: what + (ok ? " finished" : " failed"),
+    body: nm + (ok
+      ? " finished. Open GhostIDE to see the result."
+      : " did not finish. Open GhostIDE to see "
+        + "what happened.") };
+}
+/* The one routing decision, pure: "off" (the user
+   turned alerts off), "short" (the run was too short
+   to ping about - the established 20 s rule, applied
+   by the caller through pingWorthIt), "legacy" (no
+   completion bridge: notifyDone's path) or "alert"
+   (call the bridge). */
+function notifyRunDecision(o) {
+  if (!o || !o.enabled) return "off";
+  if (!o.worthIt) return "short";
+  return o.hasBridge ? "alert" : "legacy";
+}
+function completionAlertCall(native, payload) {
+  if (!native || !native.completionAlert)
+    return "no-bridge";
+  try {
+    return String(native.completionAlert(
+      payload.kind, payload.name, payload.ok) || "");
+  } catch (e) { return "error"; }
+}
+try { window.__ghostAlerts = { ALERT_KINDS,
+  completionNameFor, completionPayload,
+  completionWords, notifyRunDecision,
+  completionAlertCall }; } catch (e) {}
+/*@@ALERTS-END@@*/
+
 function notifyEnabled() {
   try { return localStorage.getItem("ghostide-notify")
     !== "0"; } catch (e) { return true; }
@@ -21531,18 +21691,66 @@ function notifyDone(title, body, startedAt) {
       new Notification(title, { body });
   } catch (e) {}
 }
-function refreshNotifyBtn() {
-  $("toolNotify").textContent = "Completion ping: " +
-    (notifyEnabled() ? "on" : "off");
+/* v3.38.0: a run (agent, plan, fix-my-tests) ended.
+   Same gates as the completion ping - the toggle and
+   the 20 s rule - then the background-alert path:
+   the bridge decides posted / foreground / denied;
+   without the bridge this is exactly notifyDone with
+   the shared words. The payload is the ALERTS
+   block's {kind, name, ok} and nothing else. */
+function notifyRunDone(kind, name, ok, startedAt) {
+  const enabled = notifyEnabled();
+  const hasBridge = !!(window.GhostNative &&
+    window.GhostNative.completionAlert);
+  const decision = notifyRunDecision({
+    enabled,
+    worthIt: pingWorthIt(startedAt, Date.now(), enabled),
+    hasBridge });
+  if (decision === "off" || decision === "short")
+    return;
+  const payload = completionPayload(kind, name, ok);
+  if (decision === "legacy") {
+    const w = completionWords(
+      payload.kind, payload.name, payload.ok);
+    notifyDone(w.title, w.body, startedAt);
+    return;
+  }
+  playNotifySound();
+  if (document.hidden)
+    flashTitle(payload.ok ? "✓ Run finished"
+      : "✗ Run failed");
+  completionAlertCall(window.GhostNative, payload);
 }
-$("toolNotify").onclick = () => {
-  const on = !notifyEnabled();
+/* The one writer for the notify switch: the Tools
+   button, the Settings ping checkbox and the
+   Settings background-alerts checkbox are three
+   faces of the same ghostide-notify key, kept in
+   sync here. Turning it on asks the browser for
+   notification permission on desktop (the phone's
+   permission is Android's own, surfaced by the
+   background-alerts Settings row). */
+function setNotifyEnabled(on) {
   try { localStorage.setItem("ghostide-notify",
     on ? "1" : "0"); } catch (e) {}
   if (on && "Notification" in window &&
       Notification.permission === "default")
     Notification.requestPermission().catch(() => {});
+  refreshNotifyControls();
+}
+function refreshNotifyControls() {
   refreshNotifyBtn();
+  const on = notifyEnabled();
+  const p = $("setPing");
+  if (p) p.checked = on;
+  const b = $("setBgAlerts");
+  if (b) b.checked = on;
+}
+function refreshNotifyBtn() {
+  $("toolNotify").textContent = "Completion ping: " +
+    (notifyEnabled() ? "on" : "off");
+}
+$("toolNotify").onclick = () => {
+  setNotifyEnabled(!notifyEnabled());
 };
 refreshNotifyBtn();
 

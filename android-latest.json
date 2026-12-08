@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.37.0.apk",
- "notes": "Home-screen shortcuts + widget: long-press the icon for New file plus up to 4 recent projects, and a widget showing your most recent project, when it was last opened, and the on-device model status. A project shortcut opens the app straight into that workspace; one that no longer opens lands on the usual home with a note. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.38.0.apk",
+ "notes": "Background completion alerts: when an agent, plan or fix-my-tests run finishes while the app is in the background, a notification names the run and its outcome - never code or chat text - and tapping it opens the finished run's chat. Model-download notifications now tap through to the models panel. Nothing posts while the app is on screen or when Android notifications are off. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T06:52:15Z",
- "sha256": "7fee3eceebbeada08dafde55179ba3e194db780e5f2f49db792bfd6fceffd723",
- "sizeBytes": 21178722,
- "version": "3.37.0",
- "versionCode": 236
+ "publishedAt": "2026-12-08T07:13:05Z",
+ "sha256": "bb12a4fb899506b5cacc0568cf52fa5554732e14a4a880b14049e736dd9e5644",
+ "sizeBytes": 21182817,
+ "version": "3.38.0",
+ "versionCode": 237
 }
