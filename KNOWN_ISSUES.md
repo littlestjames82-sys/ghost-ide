@@ -186,6 +186,55 @@ we know about, stated plainly - most are trade-offs, not surprises.
   IDE's *data* as gated, not its existence; trusted
   networks only, and LAN serving is off by default.
 
+## Vision (v3.48.0)
+- Desktop vision is real; phone vision is not in this build,
+  and the app says so instead of pretending. The desktop
+  llama-server (pinned b11429) ships llama.cpp's multimodal
+  (mtmd) library: with the store's Qwen2.5-VL-3B model and
+  its mmproj projector installed and active, llama-server
+  starts with --mmproj and chat image attachments reach the
+  model as image parts.
+- The phone's llama.cpp (pinned b11382) was built without
+  its multimodal library: there is no libmtmd in the APK
+  and the JNI bridge (ghost_llama.cpp) exposes only text
+  generation, so no model the phone can load can be fed an
+  image. The exact remediation: rebuild the pinned
+  llama.cpp Android tree with the mtmd library
+  (tools/mtmd -> libmtmd.so), extend ghost_llama.cpp with
+  the mtmd calls (mtmd_init_from_file, bitmap loading,
+  mtmd_tokenize / eval chunks) behind a nativeGenerateVision
+  JNI entry, add a vision load path in LlamaBrain, ship
+  libmtmd.so with the other native libraries, and route
+  image parts through it in IdeServer's chat handler.
+  Until then the phone implements everything up to that
+  boundary: the attach UI and preprocessing, the message
+  format, a store descriptor for the vision model (not a
+  download - the phone store does not offer ~2.6 GB it
+  cannot use), and a chat endpoint that refuses image
+  parts in-stream with the reason stated.
+- The vision store entry is NOT pin-verified. Its download
+  URLs follow the official Qwen Hugging Face repo pattern
+  the existing catalog uses, but they were not confirmed
+  live from the build sandbox (Hugging Face was
+  unreachable through it), and its sizes (about 1.93 GB
+  model + 0.67 GB projector) are estimates until a download
+  lands. Like imported models, its SHA-256 checksums are
+  recorded at download time rather than pinned in advance;
+  the store card says all of this.
+- Attached images are stored with the chat session as
+  downscaled copies (max 1024 px long edge, max 256 KB
+  JPEG each, max 3 per message; history itself is capped
+  at 60 entries and persistence is best-effort - a session
+  whose image data exceeds the browser storage quota keeps
+  working, it just may not all survive a restart). An
+  image's context cost is estimated at ceil(w/28) x
+  ceil(h/28) patch tokens (Qwen2.5-VL accounting); it is
+  an estimate, used only for fitting.
+- No real VL inference has been run under GhostIDE yet:
+  the payload format is proven against a fake inference
+  endpoint, and the first real desktop vision session is
+  still owed by reality (it needs the ~2.6 GB download).
+
 ## Phone build
 - Phone UX (v3.30.0): the editor reacts to the soft
   keyboard through visualViewport - when the keyboard

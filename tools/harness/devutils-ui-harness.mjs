@@ -1,4 +1,4 @@
-// v3.47.0 Dev utilities pack.
+// v3.48.0 Dev utilities pack.
 //
 // Static pins over the web sources plus live drives of
 // the extracted @@DEVUTILS@@ block with exact-output

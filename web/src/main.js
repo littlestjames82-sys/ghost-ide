@@ -4476,6 +4476,26 @@ function modelStoreCard(box, m) {
     bits.push("about " + m.ramGB + " GB of RAM to run (estimate)");
   msNote(card, bits.join(" · "));
   if (m.blurb) msNote(card, m.blurb);
+  /* v3.48.0: the vision card's honest labels -
+     vision capability, the two-file download, the
+     estimated size and the unpinned checksum. */
+  if (m.vision) {
+    msNote(card, "Vision model - chat can see " +
+      "attached images when this model is active. " +
+      "The download is two files: the model plus " +
+      "its mmproj projector (" +
+      (m.mmprojFile || "mmproj") + ").");
+    if (m.bytesEstimated)
+      msNote(card, "Download size is an estimate " +
+        "(about " + fmtGB(m.bytes) + " for both " +
+        "files); the real sizes are recorded when " +
+        "the download lands.");
+    if (m.verified === false)
+      msNote(card, "Not pin-verified by GhostIDE: " +
+        "this entry's checksums are recorded at " +
+        "download time (the imported-model trust " +
+        "posture), not pinned in advance.");
+  }
   if (m.role === "chat" || m.role === "embedding")
     msNote(card, fitText(m.fit) + ".");
   const actions = document.createElement("div");
@@ -4851,16 +4871,25 @@ pollHealth();
    /api/models/active (server.py's MODEL is the
    source of truth there). A switch never touches
    the history array except through pushDivider. */
+/* v3.48.0: the last normalized listing, cached so
+   the VISION glue can decide what the attach
+   button may do (the switcher state keeps only
+   what switching needs). */
+let visListingCache = null;
 async function fetchModelListing() {
   try {
     const r = await fetch("/api/model/switch");
     const d = await r.json();
     if (d && d.platform === "phone" &&
-        Array.isArray(d.models))
-      return msNormalizeListing(d, "phone");
+        Array.isArray(d.models)) {
+      visListingCache = msNormalizeListing(d, "phone");
+      return visListingCache;
+    }
   } catch (e) { /* not the phone server; try desktop */ }
   const r2 = await fetch("/api/models/store");
-  return msNormalizeListing(await r2.json(), "desktop");
+  visListingCache = msNormalizeListing(
+    await r2.json(), "desktop");
+  return visListingCache;
 }
 async function postModelSwitch(id) {
   if (chatModelSwitcher.state.source === "phone")
@@ -6462,6 +6491,11 @@ function loadHistory() {
     if (m.role === "user") {
       const body = addMsg("YOU", m.content);
       attachEditBtn(body.parentElement, history.length - 1);
+      /* v3.48.0: stored attachments render back
+         with their remove buttons. */
+      if ((m.images || []).length)
+        visRenderMsgImages(body.parentElement, m,
+          history.length - 1);
     } else {
       renderRich(addMsg("GHOST", ""), m.content);
     }
@@ -6627,7 +6661,8 @@ function addMsg(who, text, stamp) {
 async function sendChat() {
   const ta = $("chatText");
   const text = ta.value.trim();
-  if (!text) return;
+  /* v3.48.0: a message may be images alone. */
+  if (!text && !pendingImages.length) return;
   recordSent(text);
   const slash = parseSlash(text);
   if (slash) {
@@ -6638,6 +6673,18 @@ async function sendChat() {
     return;
   }
   if (!modelUp) { addMsg("SYSTEM", "Model is down - hit Start model first."); return; }
+  /* v3.48.0: images ride with plain chat sends
+     only. On the plan/agent paths they stay
+     attached for the next chat message, and the
+     user is told they did not ride. */
+  if (pendingImages.length &&
+      (($("planToggle") && $("planToggle").checked) ||
+       ($("agentToggle") && $("agentToggle").checked)))
+    addMsg("SYSTEM", "Note: " + pendingImages.length +
+      " attached image(s) were not sent - images " +
+      "ride with plain chat messages only, not " +
+      "plan or agent runs. They stay attached for " +
+      "your next chat message.");
   if ($("planToggle") && $("planToggle").checked) {
     ta.value = "";
     runPlan(text);
@@ -6788,12 +6835,25 @@ async function sendChat() {
     } catch (e) { /* the map is best-effort */ }
   }
 
+  /* v3.48.0: the pending attachments become part
+     of this message's history entry (the stored
+     record IS the downscaled copies; the strip
+     empties). */
+  const sendImages = pendingImages;
+  pendingImages = [];
+  visRenderStrip();
   ta.value = "";
   clearChatDraft();
   updateChatCount();
-  addMsg("YOU", text, true);
+  const youBody = addMsg("YOU", text, true);
   history.push({ role: "user", content: text });
   maybeAutoName(text);
+  if (sendImages.length) {
+    const uEntry = history[history.length - 1];
+    uEntry.images = sendImages;
+    visRenderMsgImages(youBody.parentElement, uEntry,
+      history.length - 1);
+  }
   saveHistory();
   /* v3.39.0: what the active model is sent - the
      turns window, then fitted to ITS context window
@@ -6803,18 +6863,43 @@ async function sendChat() {
   const ansMax = answerMaxTokens(settings.chatLength,
     settings.shortAnswers, BEHAVIOR.chat.maxTokens,
     settings.customTokens);
+  const fitOpts = {
+    ctxTokens: activeModelCtxTokens(),
+    systemTokens: msEstTokens(sysContent),
+    reserveTokens: ansMax };
   const fitted = msHistoryForModel(history,
-    settings.historyTurns, {
-      ctxTokens: activeModelCtxTokens(),
-      systemTokens: msEstTokens(sysContent),
-      reserveTokens: ansMax });
+    settings.historyTurns, fitOpts);
   if (fitted.trimmed)
     $("ctxMeter").textContent = "context: fitted to " +
       "the active model's window - " + fitted.dropped +
       " older message(s) left out of this send (the " +
       "full conversation is kept)";
+  let wireSrc = fitted.kept;
+  /* v3.48.0: when images are in the conversation,
+     the fit must price them (the text fit cannot
+     see them) and the wire form is content parts.
+     The vision fit's trims are metered like the
+     text fit's, and an image that could not ride
+     is announced, never silently dropped. */
+  if (visHistoryHasImages(history)) {
+    const vf = visHistoryForModel(history,
+      settings.historyTurns, fitOpts);
+    wireSrc = vf.kept;
+    if (vf.stripNewest)
+      addMsg("SYSTEM", "The attached image was " +
+        "left out of this send: it alone is larger " +
+        "than the active model's remaining context " +
+        "window. The full conversation, image " +
+        "included, is kept.");
+    else if (vf.imagesDropped)
+      $("ctxMeter").textContent = "context: fitted " +
+        "to the active model's window - " +
+        vf.imagesDropped + " image(s) from older " +
+        "messages left out of this send (the full " +
+        "conversation is kept)";
+  }
   const messages = [{ role: "system", content: sysContent },
-    ...fitted.kept];
+    ...wireSrc.map(visWireMessage)];
 
   const chatT0 = Date.now();
   const body = addMsg("GHOST", "", true);
@@ -23975,12 +24060,21 @@ function msModelLabel(m) {
 }
 function msNormalizeListing(raw, source) {
   const out = { source: source || "", activeId: "",
-    ctxTokens: 0, models: [] };
+    ctxTokens: 0, models: [], visionEngine: false,
+    visionModel: null };
   if (!raw || typeof raw !== "object") return out;
   const phone = Array.isArray(raw.models) &&
     (source === "phone" || "activeId" in raw);
   out.ctxTokens = Number(raw.ctxTokens) ||
     (phone ? 4096 : MS_DESKTOP_CTX);
+  /* v3.48.0: vision capability rides the listing -
+     whether the ENGINE can see images at all, which
+     models are vision models (and whether their
+     mmproj projector is in), and the phone's vision
+     descriptor object when the server sends one. */
+  out.visionEngine = !!raw.visionEngine;
+  if (raw.visionModel && typeof raw.visionModel === "object")
+    out.visionModel = raw.visionModel;
   out.activeId = phone
     ? String(raw.activeId || "")
     : String((raw.active && raw.active.id) || "");
@@ -23995,6 +24089,8 @@ function msNormalizeListing(raw, source) {
       bytes: Number(m.bytes) || 0,
       installed: !!m.installed,
       active: phone ? !!m.active : id === out.activeId,
+      vision: !!m.vision,
+      mmprojInstalled: !!m.mmprojInstalled,
       ctxTokens: Number(m.ctxTokens) || out.ctxTokens });
   }
   if (!out.activeId) {
@@ -24197,6 +24293,466 @@ try { window.__ghostModelSwitch = { MS_DESKTOP_CTX,
   msTrimNoteNeeded, msDividerText, msCreateSwitcher }; }
 catch (e) {}
 /*@@MODELSWITCH-END@@*/
+
+/*@@VISION@@*/
+/* v3.48.0: vision in chat. The user can attach
+   images (system picker or paste) to a chat
+   message; the images are downscaled in the page,
+   stored with the session's history as downscaled
+   JPEG copies, and sent to the model as OpenAI-
+   style image_url content parts - the shape the
+   desktop llama-server (mtmd) takes.
+
+   The audit this was built on, in one paragraph:
+   the phone's llama.cpp build (pinned b11382, a
+   custom JNI bridge) has NO multimodal library -
+   there is no libmtmd in the APK and the bridge
+   exposes only text generation - so on the phone
+   vision stops at this block's capability gate and
+   the IdeServer's honest refusal; the DESKTOP
+   llama-server (pinned b11429) ships mtmd and
+   takes --mmproj + image parts, so there vision
+   is real once a vision model and its projector
+   are installed. Nothing here fakes sight: no OCR,
+   no captioning stand-ins.
+
+   Privacy: an attached image goes only to the
+   local model (the on-device engine, or the
+   loopback llama-server on desktop). It is never
+   uploaded anywhere by this feature.
+
+   Size accounting: an image is downscaled to at
+   most VIS_MAX_DIM px on its long edge and JPEG-
+   encoded down to at most VIS_BYTE_BUDGET bytes;
+   at most VIS_MAX_IMAGES ride one message. History
+   is capped at 60 entries, so the worst-case
+   stored image data is bounded by those numbers
+   (and localStorage persistence was already
+   best-effort - saveHistory tolerates quota
+   failure; the conversation still works). */
+const VIS_MAX_DIM = 1024;
+const VIS_MAX_IMAGES = 3;
+const VIS_BYTE_BUDGET = 262144;
+const VIS_PATCH = 28;
+/* The downscale plan for one image: never upscale,
+   the long edge lands at or under VIS_MAX_DIM. */
+function visDownscalePlan(w, h) {
+  w = Math.max(1, Math.round(Number(w) || 0));
+  h = Math.max(1, Math.round(Number(h) || 0));
+  const longEdge = Math.max(w, h);
+  if (longEdge <= VIS_MAX_DIM)
+    return { w, h, scaled: false };
+  const k = VIS_MAX_DIM / longEdge;
+  return { w: Math.max(1, Math.round(w * k)),
+           h: Math.max(1, Math.round(h * k)),
+           scaled: true };
+}
+/* The encode attempts for one image, in order:
+   full plan size at two qualities, then shrinking
+   scales, until the JPEG fits VIS_BYTE_BUDGET.
+   The glue tries each attempt with a real canvas;
+   an image that fits NO attempt is refused, never
+   stored oversized. */
+function visEncodePlan(w, h) {
+  const base = visDownscalePlan(w, h);
+  const attempts = [];
+  const scales = [1, 0.7, 0.5, 0.35];
+  const quals = [0.85, 0.65];
+  for (const s of scales) {
+    for (const q of quals) {
+      const aw = Math.max(1, Math.round(base.w * s));
+      const ah = Math.max(1, Math.round(base.h * s));
+      if (attempts.length &&
+          attempts[attempts.length - 1].w === aw &&
+          attempts[attempts.length - 1].h === ah &&
+          attempts[attempts.length - 1].q === q)
+        continue;
+      attempts.push({ w: aw, h: ah, q });
+      if (attempts.length >= 8) return attempts;
+    }
+  }
+  return attempts;
+}
+/* What an image costs the context window, in the
+   engine's own accounting shape: vision models
+   tile the image into VIS_PATCH-sized patches, one
+   token per patch (Qwen2.5-VL's accounting, the
+   family the store's vision model belongs to). An
+   estimate, used only for fitting - labelled as
+   one wherever it is surfaced. */
+function visEstTokens(w, h) {
+  const p = visDownscalePlan(w, h);
+  return Math.ceil(p.w / VIS_PATCH)
+       * Math.ceil(p.h / VIS_PATCH);
+}
+function visMsgTokens(m) {
+  let t = msEstTokens(m && m.content);
+  for (const im of (m && m.images) || [])
+    t += visEstTokens(im.w, im.h);
+  return t;
+}
+/* The capability decision for the attach button,
+   from the normalized listing (MODELSWITCH owns
+   the listing; this block owns what it means for
+   images). States:
+     "ready"     - engine sees images AND the
+                   active model is a vision model
+                   with its projector installed
+     "need-model"- engine can, active model can't
+                   (text-only, or vision model whose
+                   mmproj is missing)
+     "no-engine" - this build's engine cannot see
+                   images at all (the phone today)  */
+function visCapability(listing) {
+  const L = listing || {};
+  const models = Array.isArray(L.models) ? L.models : [];
+  const active = models.find((m) => m.id === L.activeId)
+    || models.find((m) => m.active) || null;
+  if (!L.visionEngine) {
+    let text = "Vision is not available in this " +
+      "build of the on-device engine: the bundled " +
+      "llama.cpp has no multimodal (mtmd) library, " +
+      "so this device cannot see images yet. Your " +
+      "text models are unaffected.";
+    if (L.source !== "phone")
+      text = "Vision is not available with the " +
+        "llama-server in use: GhostIDE cannot " +
+        "confirm it as a multimodal (mtmd) build. " +
+        "The pinned llama.cpp runtime GhostIDE " +
+        "fetches can see images with a vision " +
+        "model.";
+    if (L.visionModel && L.visionModel.note)
+      text = String(L.visionModel.note);
+    return { state: "no-engine", active,
+             visionModel: L.visionModel || null, text };
+  }
+  if (!active || !active.vision) {
+    return { state: "need-model", active,
+      visionModel: null,
+      text: "The active model (" +
+        (active ? active.label : "none") + ") is " +
+        "text-only and cannot see images. Switch " +
+        "to a vision model (the Model store carries " +
+        "Qwen2.5-VL-3B) and the image will ride " +
+        "along." };
+  }
+  if (!active.mmprojInstalled) {
+    return { state: "need-model", active,
+      visionModel: null,
+      text: "The active vision model is missing " +
+        "its mmproj projector file, so it cannot " +
+        "see images yet. Re-download it from the " +
+        "Model store - the projector is part of " +
+        "the same download." };
+  }
+  return { state: "ready", active,
+           visionModel: null, text: "" };
+}
+/* One history entry -> the wire message. Entries
+   with images become content parts (text first,
+   then one image_url part per image, data URLs);
+   plain entries stay plain strings, byte-for-byte
+   what they were before this feature. */
+function visWireMessage(m) {
+  const imgs = (m && m.images) || [];
+  if (!imgs.length)
+    return { role: m.role, content: m.content };
+  const parts = [];
+  if (m.content)
+    parts.push({ type: "text", text: m.content });
+  for (const im of imgs)
+    parts.push({ type: "image_url",
+      image_url: { url: im.data } });
+  return { role: m.role, content: parts };
+}
+/* The image-aware fit. Same rule as the model
+   switch fit (newest kept, oldest dropped), with
+   two image-specific honours:
+   - a message's cost includes its images' token
+     estimates, so image history competes fairly
+     for the window;
+   - the NEWEST message is never dropped, but if
+     its images alone cannot fit the budget they
+     are stripped from the SENT copy (the stored
+     history keeps them) and stripNewest says so,
+     so the glue can tell the user in the open.
+   imagesDropped counts images in dropped older
+   messages, for the same reason. */
+function visFitHistory(msgs, opts) {
+  const o = opts || {};
+  const ctx = Number(o.ctxTokens) || 0;
+  const list = Array.isArray(msgs) ? msgs : [];
+  if (!ctx) return { kept: list.slice(), trimmed: false,
+    dropped: 0, usedTokens: 0, imagesDropped: 0,
+    stripNewest: false };
+  const budget = Math.max(0, ctx -
+    (Number(o.systemTokens) || 0) -
+    (Number(o.reserveTokens) || 0));
+  const keptRev = [];
+  let used = 0, stripNewest = false;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    const t = visMsgTokens(m);
+    if (!keptRev.length) {
+      /* The newest message always rides; only its
+         images are negotiable. */
+      if (t > budget && m && (m.images || []).length) {
+        const stripped = Object.assign({}, m);
+        delete stripped.images;
+        keptRev.push(stripped);
+        used += visMsgTokens(stripped);
+        stripNewest = true;
+        continue;
+      }
+      keptRev.push(m);
+      used += t;
+      continue;
+    }
+    if (used + t > budget) break;
+    keptRev.push(m);
+    used += t;
+  }
+  keptRev.reverse();
+  /* Every image that was in the window but is not
+     in the kept set was left out of this send -
+     count them so the glue can say so. */
+  let imagesDropped = 0;
+  const keptSet = new Set(keptRev);
+  for (const m of list) {
+    if (keptSet.has(m)) continue;
+    imagesDropped += ((m && m.images) || []).length;
+  }
+  return { kept: keptRev,
+    trimmed: keptRev.length < list.length,
+    dropped: list.length - keptRev.length,
+    usedTokens: used, imagesDropped,
+    stripNewest };
+}
+/* What a send carries, vision-aware: dividers
+   never ride, the turns window applies, then the
+   image-aware fit. Mirrors msHistoryForModel so
+   sendChat can upgrade only when images are in
+   play. */
+function visHistoryForModel(history, turns, opts) {
+  const convo = (Array.isArray(history) ? history : [])
+    .filter((m) => m && (m.role === "user" ||
+      m.role === "assistant"));
+  const t = parseInt(turns, 10);
+  const win = (!t || t <= 0) ? convo : convo.slice(-t * 2);
+  return visFitHistory(win, opts);
+}
+function visHistoryHasImages(history) {
+  return (Array.isArray(history) ? history : [])
+    .some((m) => m && (m.images || []).length);
+}
+/* Stored image accounting for a history: how many
+   images, how many bytes of data URLs - the
+   numbers the docs quote. */
+function visSessionBytes(history) {
+  let images = 0, bytes = 0;
+  for (const m of Array.isArray(history) ? history : []) {
+    for (const im of (m && m.images) || []) {
+      images++;
+      bytes += String(im.data || "").length;
+    }
+  }
+  return { images, bytes };
+}
+try { window.__ghostVision = { VIS_MAX_DIM,
+  VIS_MAX_IMAGES, VIS_BYTE_BUDGET, VIS_PATCH,
+  visDownscalePlan, visEncodePlan, visEstTokens,
+  visMsgTokens, visCapability, visWireMessage,
+  visFitHistory, visHistoryForModel,
+  visHistoryHasImages, visSessionBytes }; }
+catch (e) {}
+/*@@VISION-END@@*/
+
+/* v3.48.0 vision glue: pending attachments for the
+   next chat message, the strip over the composer,
+   the picker + paste intake, and the thumbnails on
+   sent messages (each with a remove that edits the
+   stored history entry). The VISION block owns
+   every decision; this is DOM + canvas only. */
+let pendingImages = [];
+function visCurrentCapability() {
+  if (visListingCache)
+    return visCapability(visListingCache);
+  const st = chatModelSwitcher.state;
+  return visCapability({ source: st.source,
+    visionEngine: false, models: st.models,
+    activeId: st.activeId, visionModel: null });
+}
+function visRenderStrip() {
+  const strip = $("chatImgStrip");
+  if (!strip) return;
+  while (strip.firstChild) strip.removeChild(strip.firstChild);
+  if (!pendingImages.length) {
+    strip.classList.add("hidden");
+    return;
+  }
+  strip.classList.remove("hidden");
+  pendingImages.forEach((im, i) => {
+    const cell = document.createElement("div");
+    cell.className = "chatimg-thumb";
+    const img = document.createElement("img");
+    img.src = im.data;
+    img.alt = "Attached image " + (i + 1);
+    const x = document.createElement("button");
+    x.className = "chatimg-x";
+    x.textContent = "✕";
+    x.setAttribute("aria-label",
+      "Remove attached image " + (i + 1));
+    x.onclick = () => {
+      pendingImages.splice(i, 1);
+      visRenderStrip();
+    };
+    cell.appendChild(img);
+    cell.appendChild(x);
+    strip.appendChild(cell);
+  });
+  const note = document.createElement("div");
+  note.className = "chatimg-note dim";
+  note.textContent = "Images go only to your local " +
+    "model - nothing is uploaded. They are stored " +
+    "with this chat, downscaled (max " + VIS_MAX_DIM +
+    "px, max " + Math.round(VIS_BYTE_BUDGET / 1024) +
+    " KB each).";
+  strip.appendChild(note);
+}
+async function visEncodeFile(file) {
+  let bmp = null, imgEl = null;
+  try {
+    bmp = await createImageBitmap(file);
+  } catch (e) { /* fall through to the Image path */ }
+  if (!bmp) {
+    imgEl = document.createElement("img");
+    const url = URL.createObjectURL(file);
+    try {
+      await new Promise((res, rej) => {
+        imgEl.onload = res;
+        imgEl.onerror = rej;
+        imgEl.src = url;
+      });
+    } finally { URL.revokeObjectURL(url); }
+  }
+  const srcW = bmp ? bmp.width : imgEl.naturalWidth;
+  const srcH = bmp ? bmp.height : imgEl.naturalHeight;
+  if (!srcW || !srcH) return null;
+  const canvas = document.createElement("canvas");
+  const cx = canvas.getContext("2d");
+  for (const att of visEncodePlan(srcW, srcH)) {
+    canvas.width = att.w;
+    canvas.height = att.h;
+    cx.drawImage(bmp || imgEl, 0, 0, att.w, att.h);
+    const data = canvas.toDataURL("image/jpeg", att.q);
+    const bytes = Math.max(0, Math.floor(
+      (data.length - 23) * 3 / 4));
+    if (bytes <= VIS_BYTE_BUDGET)
+      return { w: att.w, h: att.h, mime: "image/jpeg",
+               bytes, data };
+  }
+  return null;
+}
+async function visAddFiles(files) {
+  const list = [...(files || [])];
+  if (!list.length) return;
+  if (!visListingCache) {
+    try { await refreshChatModels(); } catch (e) {}
+  }
+  const cap = visCurrentCapability();
+  if (cap.state !== "ready") {
+    addMsg("SYSTEM", cap.text);
+    if (cap.state === "need-model") openModelsPanel();
+    return;
+  }
+  for (const f of list) {
+    if (pendingImages.length >= VIS_MAX_IMAGES) {
+      addMsg("SYSTEM", "At most " + VIS_MAX_IMAGES +
+        " images ride one message - the rest were " +
+        "left off. They were not stored.");
+      break;
+    }
+    if (!/^image\//.test(f.type || "")) continue;
+    let enc = null;
+    try { enc = await visEncodeFile(f); }
+    catch (e) { enc = null; }
+    if (!enc) {
+      addMsg("SYSTEM", "That image could not be " +
+        "prepared (unreadable, or it could not be " +
+        "shrunk under " +
+        Math.round(VIS_BYTE_BUDGET / 1024) +
+        " KB) - it was not attached.");
+      continue;
+    }
+    pendingImages.push(enc);
+  }
+  visRenderStrip();
+  if (pendingImages.length) $("chatText").focus();
+}
+function visRenderMsgImages(rowEl, entry, histIdx) {
+  if (!rowEl || !entry || !(entry.images || []).length)
+    return;
+  const row = document.createElement("div");
+  row.className = "msgimg-row";
+  entry.images.forEach((im, i) => {
+    const cell = document.createElement("div");
+    cell.className = "msgimg";
+    const img = document.createElement("img");
+    img.src = im.data;
+    img.alt = "Attached image " + (i + 1);
+    const x = document.createElement("button");
+    x.className = "msgimg-x";
+    x.textContent = "✕";
+    x.setAttribute("aria-label",
+      "Remove image " + (i + 1) +
+      " from this message");
+    x.title = "Remove this image from the stored " +
+      "message (it will no longer be sent to the " +
+      "model)";
+    x.onclick = () => {
+      entry.images.splice(i, 1);
+      if (!entry.images.length) delete entry.images;
+      saveHistory();
+      cell.remove();
+      if (!row.children.length) row.remove();
+    };
+    cell.appendChild(img);
+    cell.appendChild(x);
+    row.appendChild(cell);
+  });
+  rowEl.appendChild(row);
+}
+$("chatImgBtn").onclick = async () => {
+  if (!visListingCache) {
+    try { await refreshChatModels(); } catch (e) {}
+  }
+  const cap = visCurrentCapability();
+  if (cap.state !== "ready") {
+    addMsg("SYSTEM", cap.text);
+    if (cap.state === "need-model") openModelsPanel();
+    return;
+  }
+  $("chatImgFile").click();
+};
+$("chatImgFile").addEventListener("change", async (e) => {
+  await visAddFiles(e.target.files);
+  e.target.value = "";
+});
+$("chatText").addEventListener("paste", (e) => {
+  const items = (e.clipboardData
+    && e.clipboardData.items) || [];
+  const files = [];
+  for (const it of items) {
+    if (it.type && it.type.indexOf("image/") === 0) {
+      const f = it.getAsFile();
+      if (f) files.push(f);
+    }
+  }
+  if (files.length) {
+    e.preventDefault();
+    visAddFiles(files);
+  }
+});
 
 /*@@ALERTS@@*/
 /* v3.38.0: background completion alerts. When a run

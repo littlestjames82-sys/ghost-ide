@@ -37,8 +37,8 @@ Parent verifies each builder report item-by-item before relaying.
 
 - v3.47.0 Dev utilities pack (@@DEVUTILS@@ pure block, window.__ghostDevUtils: regex tester with groups/spans highlighted, 1,000-match cap + 100K text cap + nested-quantifier risk flag and a token cheatsheet; JWT decoder labelled verbatim "Decode only - signature NOT verified", iat/exp/nbf as dates with expired/expires-in states against now; manual UTF-8 base64/URL codecs both directions, URL-safe + unpadded decode accepted; color parse/convert hex/rgb/hsl + 9-step palette + WCAG contrast checker using the v3.40 a11y math with AA/AAA labels, exposed as the pure API for the future editor swatches; JSON→types with merged array shapes, deterministic naming (Root/PascalCase/singularized elements), exact TS interfaces + Python dataclasses; every tool copy/insert-at-cursor/new-file, per-tool inputs kept in-panel, panel in the a11y focus keeper (14 panels); no network in the pack, purity-pinned; devutils harness 35/35, run-all 170/172)
 
-## Wave 2 (remaining)
-- v3.48.0 Vision in chat (image attach + opt-in VL model in the model store)
+## Wave 2 — COMPLETE (v3.41.0–v3.48.0)
+- v3.48.0 Vision in chat (@@VISION@@ pure block + glue: attach via system picker or paste, downscale to max 1024px / max 256 KB JPEG, max 3 per message, stored with the session as downscaled copies with per-image remove, patch-token context accounting with strip/drop always announced; desktop vision is REAL - VISION_CATALOG Qwen2.5-VL-3B + mmproj as a two-file download on the import trust posture, card labelled not pin-verified with estimated sizes, --mmproj launch, visionEngine true only for the pinned b11429 runtime; phone stops at the honest native boundary - the bundled llama.cpp b11382 has no libmtmd and the JNI bridge is text-only, so the phone ships the descriptor (not a download), the capability gate, the in-stream endpoint refusal, and a MainActivity onShowFileChooser that also revives every file input, no new permission; vision harness 34/34 + Python fake-server vision test, run-all 171/173)
 
 ## Wave 3
 - v3.49.0 Release wizard (bump, changelog from git log, tag, build kick)

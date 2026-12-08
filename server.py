@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.47.0"
+APP_VERSION = "3.48.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -1230,6 +1230,55 @@ MODEL_CATALOG = {
                  "this IDE is tuned around.",
     },
 }
+# v3.48.0: the vision catalog. ONE entry: a vision-
+# language model (the model file plus its mmproj
+# projector file - a VL model is TWO GGUFs, and both
+# must be present before llama-server can see images).
+# The desktop llama.cpp runtime (the pinned b11429
+# fetch) ships the mtmd multimodal library, and its
+# llama-server takes --mmproj plus OpenAI-style
+# image_url content parts, so on the desktop this
+# entry is fully usable. The phone's bundled llama
+# build has NO mtmd library (see KNOWN_ISSUES), so
+# this catalog is desktop-only machinery.
+#
+# Pin honesty: unlike MODEL_CATALOG, these pins are
+# NOT verified. The sizes below are ESTIMATES from
+# the model's public specs, and there is no SHA-256
+# pin: the download worker records the SHA-256 of
+# what it actually fetched (the import flow's trust
+# posture), the store card is labelled verified:
+# False, and "installed" means both files are on
+# disk at the sizes recorded at download time. The
+# URLs follow the catalog's existing source pattern
+# (the official Qwen Hugging Face repos, the same
+# org as every MODEL_CATALOG entry).
+VISION_CATALOG = {
+    "vl3b": {
+        "file": "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
+        "url": "https://huggingface.co/Qwen/"
+               "Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/"
+               "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
+        "mmproj_file": "mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
+        "mmproj_url": "https://huggingface.co/Qwen/"
+               "Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/"
+               "mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf",
+        "name": "Qwen2.5-VL-3B Instruct (vision)",
+        "params": "3B", "quant": "Q4_K_M",
+        "ram_gb": 4.2,
+        "est_bytes": 1930000000,
+        "est_mmproj_bytes": 670000000,
+        "blurb": "Vision model: chat can see attached "
+                 "images (screenshots, diagrams, photos "
+                 "of code). Needs BOTH downloads - the "
+                 "model and its mmproj projector file "
+                 "(about 2.6 GB in total, estimated). "
+                 "Sizes are estimates and this entry's "
+                 "checksum is recorded at download time "
+                 "rather than pinned by GhostIDE, so "
+                 "the card is labelled unverified.",
+    },
+}
 MODELS_DIR = Path(os.environ.get(
     "GHOST_IDE_MODELS", DATA_DIR / "models"))
 
@@ -1338,6 +1387,24 @@ def llama_present():
     return Path(LLAMA_BIN).is_file()
 
 
+def _llama_vision_engine():
+    """v3.48.0: True when the llama-server in use is
+    the pinned runtime (the b11429 fetch, or a path
+    naming that release): that build ships the mtmd
+    multimodal library, so it can load an mmproj and
+    take image inputs. A foreign LLAMA_SERVER_BIN
+    answers False - not "broken", just not confirmed
+    multimodal by GhostIDE; if it does support
+    images, its own errors will say so when tried."""
+    try:
+        p = str(LLAMA_BIN)
+        if LLAMA_RELEASE in p:
+            return True
+        return Path(p).parent == _llama_dir()
+    except Exception:
+        return False
+
+
 def llama_status():
     if llama_present():
         return "present"
@@ -1433,10 +1500,21 @@ def start_model():
                          "fetching it now; Settings shows "
                          "progress"}
     log = open(ROOT / "llama-server.log", "ab")
+    args = [LLAMA_BIN, "--model", MODEL, "--host", "127.0.0.1",
+            "--port",
+            str(urllib.parse.urlparse(LLAMA_BASE).port or 8080),
+            "--ctx-size", "8192", "--threads", "4",
+            "--alias", MODEL_NAME]
+    # v3.48.0: when the active model is the vision
+    # catalog's model and its mmproj projector is on
+    # disk, the server starts with the projector, so
+    # chat image inputs work. A vision model without
+    # its projector starts text-only, as before.
+    _mmproj = _active_vision_mmproj()
+    if _mmproj is not None:
+        args += ["--mmproj", str(_mmproj)]
     _model_proc = subprocess.Popen(
-        [LLAMA_BIN, "--model", MODEL, "--host", "127.0.0.1", "--port",
-         str(urllib.parse.urlparse(LLAMA_BASE).port or 8080),
-         "--ctx-size", "8192", "--threads", "4", "--alias", MODEL_NAME],
+        args,
         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
         start_new_session=True)
     return {"model": "loading", "started": True}
@@ -2972,6 +3050,201 @@ def _dl_view(state):
             "error": state.get("error", "")}
 
 
+# ------------- v3.48.0: vision model registry + download -------------
+# The vision catalog's install record. Because the
+# entry carries no upstream pin (see VISION_CATALOG),
+# the record is the import flow's posture: what was
+# fetched, its real sizes and the SHA-256 computed
+# over the downloaded bytes, written once at
+# download time. "Installed" = both files exist at
+# the recorded sizes.
+VISION_MODELS_FILE = MODELS_DIR / "vision-models.json"
+VL_DL_STATE = {"state": "idle", "done": 0, "total": 0,
+               "error": "", "id": ""}
+VL_DL_CONTROL = {"pause": False, "cancel": False}
+
+
+def _vision_records():
+    try:
+        data = json.loads(VISION_MODELS_FILE.read_text(
+            encoding="utf-8"))
+        if isinstance(data, list):
+            return [e for e in data
+                    if isinstance(e, dict) and e.get("id")]
+    except Exception:
+        pass
+    return []
+
+
+def _vision_record(mid):
+    for e in _vision_records():
+        if e["id"] == mid:
+            return e
+    return None
+
+
+def _save_vision_record(entry):
+    entries = [e for e in _vision_records()
+               if e["id"] != entry["id"]]
+    entries.append(entry)
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = VISION_MODELS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries, indent=1),
+                   encoding="utf-8")
+    os.replace(tmp, VISION_MODELS_FILE)
+
+
+def _drop_vision_record(mid):
+    entries = [e for e in _vision_records()
+               if e["id"] != mid]
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = VISION_MODELS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries, indent=1),
+                   encoding="utf-8")
+    os.replace(tmp, VISION_MODELS_FILE)
+
+
+def _vision_installed(mid):
+    """Both files present at the sizes recorded when
+    they were downloaded. A pair dropped into the
+    folder by hand has no record and does not count -
+    the Import flow is the honest path for those."""
+    rec = _vision_record(mid)
+    if rec is None:
+        return False
+    e = VISION_CATALOG[mid]
+    mp = MODELS_DIR / e["file"]
+    pp = MODELS_DIR / e["mmproj_file"]
+    try:
+        return (mp.is_file()
+                and mp.stat().st_size == rec.get("bytes")
+                and pp.is_file()
+                and pp.stat().st_size
+                == rec.get("mmprojBytes"))
+    except OSError:
+        return False
+
+
+def _active_vision_mmproj():
+    """The mmproj path to start llama-server with
+    when the ACTIVE model is a vision-catalog model
+    whose projector is installed; otherwise None."""
+    try:
+        for mid, e in VISION_CATALOG.items():
+            if Path(MODEL).name == e["file"] \
+                    and _vision_installed(mid):
+                return MODELS_DIR / e["mmproj_file"]
+    except Exception:
+        pass
+    return None
+
+
+def _vl_fetch_one(url, part, state):
+    """Stream one file of the vision pair into its
+    .part file with Range resume and the shared
+    pause/cancel control. Returns the byte count now
+    on disk. Raises _DlStop for pause/cancel."""
+    have = part.stat().st_size if part.exists() else 0
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "GhostIDE vision model"})
+    if have:
+        req.add_header("Range", "bytes=%d-" % have)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        if have and r.status != 206:
+            have = 0
+        total_hdr = r.headers.get("Content-Length")
+        if total_hdr:
+            try:
+                state["total"] = (state.get("_base", 0)
+                                  + int(total_hdr) + have)
+            except Exception:
+                pass
+        with open(part, "ab" if have else "wb") as f:
+            done = have
+            while True:
+                if VL_DL_CONTROL["cancel"]:
+                    raise _DlStop("cancel")
+                if VL_DL_CONTROL["pause"]:
+                    raise _DlStop("pause")
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                state["done"] = state.get("_base", 0) + done
+    return done
+
+
+def _vl_dl_worker(mid):
+    """Background download of the vision pair (model
+    + mmproj). The download workers' discipline - a
+    .part file per file, Range resume, pause keeps
+    the parts, cancel deletes them - minus the
+    catalog pin, because this entry has none: each
+    finished file is header-checked (GGUF magic) and
+    its SHA-256 is recorded in the vision registry,
+    which is what "installed" is judged against."""
+    e = VISION_CATALOG[mid]
+    VL_DL_CONTROL.update({"pause": False, "cancel": False})
+    mp = MODELS_DIR / e["file"]
+    pp = MODELS_DIR / e["mmproj_file"]
+    mpart = MODELS_DIR / (e["file"] + ".part")
+    ppart = MODELS_DIR / (e["mmproj_file"] + ".part")
+    VL_DL_STATE.update({"state": "downloading", "id": mid,
+                        "done": 0, "total": 0, "error": "",
+                        "_base": 0})
+    try:
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        _vl_fetch_one(e["url"], mpart, VL_DL_STATE)
+        if not _gguf_ok(mpart):
+            mpart.unlink(missing_ok=True)
+            VL_DL_STATE.update({
+                "state": "error",
+                "error": "the model download did not "
+                         "arrive as a GGUF file; it was "
+                         "deleted"})
+            return
+        VL_DL_STATE["_base"] = VL_DL_STATE["done"]
+        _vl_fetch_one(e["mmproj_url"], ppart, VL_DL_STATE)
+        if not _gguf_ok(ppart):
+            ppart.unlink(missing_ok=True)
+            VL_DL_STATE.update({
+                "state": "error",
+                "error": "the mmproj download did not "
+                         "arrive as a GGUF file; it was "
+                         "deleted"})
+            return
+        VL_DL_STATE["state"] = "verifying"
+        rec = {
+            "id": mid, "file": e["file"],
+            "mmprojFile": e["mmproj_file"],
+            "bytes": mpart.stat().st_size,
+            "mmprojBytes": ppart.stat().st_size,
+            "sha256": _sha256_file(mpart),
+            "mmprojSha256": _sha256_file(ppart),
+            "source": "vision-catalog",
+            "verified": False,
+            "downloaded_at": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        mpart.rename(mp)
+        ppart.rename(pp)
+        _save_vision_record(rec)
+        VL_DL_STATE.update({"state": "done",
+                            "done": rec["bytes"]
+                            + rec["mmprojBytes"]})
+    except _DlStop as stop:
+        if stop.kind == "cancel":
+            mpart.unlink(missing_ok=True)
+            ppart.unlink(missing_ok=True)
+            VL_DL_STATE.update({"state": "idle",
+                                "done": 0, "error": ""})
+        else:
+            VL_DL_STATE.update({"state": "paused"})
+    except Exception as ex:
+        VL_DL_STATE.update({"state": "error",
+                            "error": str(ex)})
+
+
 def _model_loaded():
     """True when a chat model is actually running: our
     own llama-server process, or anything answering on
@@ -3085,6 +3358,45 @@ def models_store():
     for c in cards:
         if c["active"] and c["role"] == "chat":
             active_id = c["id"]
+    # v3.48.0: the vision catalog's card. Installed
+    # is judged by the vision registry (both files at
+    # their recorded sizes); before any download the
+    # size shown is the entry's ESTIMATE total and is
+    # flagged as one, and the card is never "verified"
+    # - its checksums were recorded at download time,
+    # not pinned by GhostIDE.
+    for mid, e in VISION_CATALOG.items():
+        rec = _vision_record(mid)
+        installed = _vision_installed(mid)
+        dest = MODELS_DIR / e["file"]
+        pdest = MODELS_DIR / e["mmproj_file"]
+        cards.append({
+            "id": mid, "kind": "vision-catalog",
+            "role": "chat",
+            "name": e["name"], "params": e["params"],
+            "quant": e["quant"], "file": e["file"],
+            "bytes": (rec["bytes"] + rec["mmprojBytes"])
+            if rec else (e["est_bytes"]
+                         + e["est_mmproj_bytes"]),
+            "bytesEstimated": rec is None,
+            "installed": installed,
+            "installedBytes": dest.stat().st_size
+            if dest.is_file() else None,
+            "ramGB": e["ram_gb"],
+            "fit": _fit_class(e["ram_gb"], total_ram),
+            "recommended": False,
+            "blurb": e["blurb"], "verified": False,
+            "vision": True,
+            "mmprojFile": e["mmproj_file"],
+            "mmprojInstalled": pdest.is_file()
+            and rec is not None
+            and pdest.stat().st_size
+            == rec.get("mmprojBytes"),
+            "active": active_path == dest,
+            "download": _dl_view(VL_DL_STATE)
+            if VL_DL_STATE.get("id") == mid else None})
+        if cards[-1]["active"]:
+            active_id = mid
     imp = _dl_view(IMPORT_DL_STATE)
     imp["name"] = IMPORT_DL_STATE.get("name", "")
     imp["origin"] = IMPORT_DL_STATE.get("origin", "")
@@ -3099,6 +3411,7 @@ def models_store():
             "active": {"id": active_id, "name": MODEL_NAME,
                        "path": MODEL},
             "ctxTokens": 8192,
+            "visionEngine": _llama_vision_engine(),
             "import": imp,
             "models": cards}
 
@@ -3115,6 +3428,11 @@ def _download_target(mid):
                 "control": EMBED_DL_CONTROL,
                 "part": MODELS_DIR
                 / (EMBED_MODEL["file"] + ".part")}
+    if mid in VISION_CATALOG:
+        return {"state": VL_DL_STATE,
+                "control": VL_DL_CONTROL,
+                "part": MODELS_DIR
+                / (VISION_CATALOG[mid]["file"] + ".part")}
     if mid == "import":
         return {"state": IMPORT_DL_STATE,
                 "control": IMPORT_DL_CONTROL,
@@ -3141,6 +3459,15 @@ def _start_store_download(mid):
             return {"ok": True, "state": "downloading"}
         threading.Thread(target=_embed_dl_worker,
                          daemon=True).start()
+        return {"ok": True, "state": "downloading"}
+    if mid in VISION_CATALOG:
+        if _vision_installed(mid):
+            return {"ok": True, "downloaded": True}
+        if VL_DL_STATE["state"] in ("downloading",
+                                    "verifying"):
+            return {"ok": True, "state": "downloading"}
+        threading.Thread(target=_vl_dl_worker,
+                         args=(mid,), daemon=True).start()
         return {"ok": True, "state": "downloading"}
     return {"error": "unknown model: " + str(mid)}
 
@@ -3184,6 +3511,12 @@ def _cancel_download(mid):
     if st["state"] == "paused":
         if t["part"] is not None:
             t["part"].unlink(missing_ok=True)
+        if mid in VISION_CATALOG:
+            # v3.48.0: the vision pair has a second
+            # partial (the mmproj) - cancel clears both.
+            (MODELS_DIR / (VISION_CATALOG[mid]
+                           ["mmproj_file"] + ".part")
+             ).unlink(missing_ok=True)
         st.update({"state": "idle", "done": 0,
                    "error": ""})
         return {"ok": True, "download": _dl_view(st),
@@ -3212,6 +3545,17 @@ def _set_active_model(mid):
         return {"error": "the embedding model powers "
                          "Neural search; it cannot be "
                          "the chat model"}
+    if mid in VISION_CATALOG:
+        # v3.48.0: a vision model is set active only
+        # when BOTH files are installed; start_model
+        # adds --mmproj for it (see _active_vision_mmproj).
+        if not _vision_installed(mid):
+            return {"error": "the vision model is not "
+                             "downloaded yet - it needs "
+                             "both the model and its "
+                             "mmproj projector file"}
+        return _switch_to_path(
+            MODELS_DIR / VISION_CATALOG[mid]["file"])
     if mid in MODEL_CATALOG:
         e = MODEL_CATALOG[mid]
         p = MODELS_DIR / e["file"]
@@ -3330,6 +3674,52 @@ def _delete_model(mid, stop=False):
         (MODELS_DIR / (EMBED_MODEL["file"] + ".part")
          ).unlink(missing_ok=True)
         return {"ok": True, "deleted": EMBED_MODEL["file"]}
+    if mid in VISION_CATALOG:
+        # v3.48.0: deleting the vision model removes
+        # BOTH files, their partials and the registry
+        # record, under the same loaded guard as the
+        # catalog models.
+        if VL_DL_STATE.get("id") == mid \
+                and VL_DL_STATE["state"] in (
+                    "downloading", "verifying", "paused"):
+            return {"error": "a download of this model "
+                             "is in progress; cancel it "
+                             "first"}
+        e = VISION_CATALOG[mid]
+        p = MODELS_DIR / e["file"]
+        pp = MODELS_DIR / e["mmproj_file"]
+        if not p.is_file() and not pp.is_file():
+            return {"error": "that model is not installed"}
+        was_active = Path(MODEL) == p
+        if was_active and _model_loaded():
+            if not stop:
+                return {"error": "this model is loaded "
+                                 "and running; stop it "
+                                 "before deleting",
+                        "code": "model-loaded",
+                        "canStop": True}
+            if _model_proc and _model_proc.poll() is None:
+                _model_proc.terminate()
+                for _ in range(50):
+                    if _model_proc.poll() is not None:
+                        break
+                    time.sleep(0.1)
+            if _model_loaded():
+                return {"error": "the running model was "
+                                 "started outside GhostIDE, "
+                                 "so GhostIDE cannot stop "
+                                 "it; stop it yourself, "
+                                 "then delete"}
+        p.unlink(missing_ok=True)
+        pp.unlink(missing_ok=True)
+        Path(str(p) + ".part").unlink(missing_ok=True)
+        Path(str(pp) + ".part").unlink(missing_ok=True)
+        _drop_vision_record(mid)
+        if was_active:
+            MODEL = _default_model()
+            MODEL_NAME = Path(MODEL).name.replace(
+                ".gguf", "")
+        return {"ok": True, "deleted": p.name}
     ent = None
     if mid in MODEL_CATALOG:
         if DL_STATE.get("id") == mid \
