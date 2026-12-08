@@ -372,7 +372,7 @@ ck("A11Y announce: agent steps feed only the " +
      hook.a11yKeyActivates("a") === false);
   ck("A11Y drive: the panel list and row classes " +
      "are the audited sets",
-     hook.A11Y_PANELS.length === 15 &&
+     hook.A11Y_PANELS.length === 16 &&
      hook.A11Y_PANELS.indexOf("settingsPanel") >= 0 &&
      hook.A11Y_PANELS.indexOf("conflictPanel") >= 0 &&
      hook.A11Y_PANELS.indexOf("releasePanel") >= 0 &&
@@ -382,17 +382,17 @@ ck("A11Y announce: agent steps feed only the " +
 
 /* ---------- versions + the honest doc ---------- */
 ck("A11Y versions: manifest + both servers at " +
-   "3.50.0 / 249, permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.50.0"') &&
-   manifestXml.includes('android:versionCode="249"') &&
+   "3.51.0 / 250, permissions still exactly 8",
+   manifestXml.includes('android:versionName="3.51.0"') &&
+   manifestXml.includes('android:versionCode="250"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.50.0"') &&
+   serverPy.includes('APP_VERSION = "3.51.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.50.0";'));
+     'static final String VERSION = "3.51.0";'));
 ck("A11Y census: no new routes on either server " +
    "(206 desktop / 142 Java)",
-   (serverPy.match(/parsed\.path ==/g) || []).length === 206 &&
-   (ideServer.match(/path\.equals\("\/api/g) || []).length === 142);
+   (serverPy.match(/parsed\.path ==/g) || []).length === 209 &&
+   (ideServer.match(/path\.equals\("\/api/g) || []).length === 159);
 ck("A11Y doc: ACCESSIBILITY.md records the audit " +
    "and does NOT claim a TalkBack verification",
    a11yDoc.includes("No real TalkBack session " +

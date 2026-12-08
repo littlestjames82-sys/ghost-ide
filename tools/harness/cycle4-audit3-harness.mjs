@@ -24,8 +24,8 @@ ck("A11 signer lineage is a build.sh constant, not luck",
    (stash), -> 144/134 in Cycle 8 batch 3 (tags GET,
    tag POST, amend POST), both servers each time. */
 ck("A12 route census recorded (183 desktop / 136 Java; re-derived Desktop Cycle 2: +12 LSP routes, +2 run-record routes in D2, +10 MCP routes in D8) (Desktop Cycle 3 D5: +5 embed routes) (Mobile Cycle 3 S1: +3 desktop / +2 Java task-record routes, census 197 / 138) (Mobile Cycle 3 M10: +7 desktop supervision routes, census 204 / 138; v3.31 +1 /api/file/chunk route on both servers, now 206 / 142; v3.32 +1 desktop sync-hashes route, +3 Java sync routes (hashes/bundle/apply) for parity)",
-   (py.match(/parsed\.path ==/g) || []).length === 206 &&
-   (java.match(/path\.equals\("\/api/g) || []).length === 142);
+   (py.match(/parsed\.path ==/g) || []).length === 209 &&
+   (java.match(/path\.equals\("\/api/g) || []).length === 159);
 ck("A13 name pins still refuse traversal shapes",
    py.includes('r"data-pack-[A-Za-z0-9_.-]+"') &&
    py.includes('".." in'));

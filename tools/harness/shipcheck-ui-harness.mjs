@@ -1,4 +1,4 @@
-// v3.50.0 Ship-readiness audit.
+// v3.51.0 Ship-readiness audit.
 //
 // Static pins over the web sources, plus live
 // drives of the extracted @@SHIPCHECK@@ block
@@ -84,12 +84,12 @@ ck("SHIPCHECK web: panel, button, i18n, palette",
    src.includes('toolShipCheck: { en: "Ship check"') &&
    src.includes('{ title: "Ship check"') &&
    glue.includes('$("todoTitle").textContent = "Ship check"'));
-ck("SHIPCHECK train: versions on 3.50.0 / 249, permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.50.0"') &&
+ck("SHIPCHECK train: versions on 3.51.0 / 250, permissions still exactly 8",
+   serverPy.includes('APP_VERSION = "3.51.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.50.0";') &&
-   manifestXml.includes('android:versionName="3.50.0"') &&
-   manifestXml.includes('android:versionCode="249"') &&
+     'static final String VERSION = "3.51.0";') &&
+   manifestXml.includes('android:versionName="3.51.0"') &&
+   manifestXml.includes('android:versionCode="250"') &&
    count(manifestXml, "uses-permission") === 8);
 
 /* ---------- live drives ---------- */

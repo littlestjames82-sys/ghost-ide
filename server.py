@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.50.0"
+APP_VERSION = "3.51.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -1602,6 +1602,660 @@ def read_file_chunk(p, offset, length):
     return {"content": content, "offset": offset,
             "length": used, "total": total,
             "eof": offset + used >= total}
+
+
+# ---------------- v3.51: SSH remote workspaces ----------------
+# A remote folder presented through the same file APIs
+# as a local workspace (list / read / write / chunk /
+# delete / mkdir / rename), proxied to SFTP operations
+# of the system OpenSSH client over one ControlMaster
+# connection. The session lives in this process's
+# memory only. The password (password auth) also lives
+# only in memory: it is handed to the single master
+# connect through SSH_ASKPASS + an environment variable
+# and never written to any store - the askpass helper
+# script contains no secret, it only echoes the env
+# var. Host keys are TOFU: a first connect returns the
+# fingerprint and connects only after the user trusts
+# it; a changed host key is a hard stop. Everything
+# that is not a file operation (run, git, agent,
+# search, LSP, ...) is refused while a session is
+# active - see SSH_ALLOWED_* and KNOWN_ISSUES.md.
+import base64 as _ssh_b64
+import hashlib as _ssh_hashlib
+import re as _ssh_re
+import shutil as _ssh_shutil
+import tempfile as _ssh_tempfile
+import time as _ssh_time
+
+SSH_REFUSAL = (
+    "Not available for SSH workspaces yet: this "
+    "workspace is a remote folder over SSH. Browsing, "
+    "opening, editing and saving files work; run, git, "
+    "agent, search and language features are local-only "
+    "for now.")
+SSH_ALLOWED_GET = frozenset({
+    "/api/health", "/api/workspace", "/api/trust",
+    "/api/files", "/api/file", "/api/file/chunk",
+    "/api/ssh/pubkey"})
+SSH_ALLOWED_POST = frozenset({
+    "/api/workspace", "/api/file", "/api/file/delete",
+    "/api/dir", "/api/file/rename",
+    "/api/ssh/connect", "/api/ssh/disconnect"})
+SSH_LIST_MAX = 4000
+SSH_CHUNK_CACHE_MAX = 64 * 1024 * 1024
+
+
+class SshError(Exception):
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def ssh_state_dir():
+    d = DATA_DIR / "ssh"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _ssh_fingerprint(key_blob_b64):
+    """The OpenSSH SHA256 fingerprint of a host key
+    blob (the ssh-keygen -lf computation)."""
+    raw = _ssh_b64.b64decode(key_blob_b64)
+    digest = _ssh_hashlib.sha256(raw).digest()
+    return "SHA256:" + \
+        _ssh_b64.b64encode(digest).decode().rstrip("=")
+
+
+def ssh_pubkey():
+    """The app's SSH public key, generating the
+    keypair in the state dir on first use. The
+    private key never leaves that dir (0600)."""
+    state = ssh_state_dir()
+    ident = state / "id_ed25519"
+    if not ident.is_file():
+        r = subprocess.run(
+            ["ssh-keygen", "-t", "ed25519", "-N", "",
+             "-f", str(ident), "-C", "ghostide"],
+            capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            raise SshError("ssh-keygen failed: "
+                           + (r.stderr or "")[-300:],
+                           code="ssh-failed")
+        try:
+            os.chmod(ident, 0o600)
+        except OSError:
+            pass
+    pub = Path(str(ident) + ".pub")
+    return pub.read_text().strip() if pub.is_file() else ""
+
+
+def _ssh_q(path):
+    """Quote one path for an sftp batch line."""
+    return '"' + path.replace("\\", "\\\\") \
+        .replace('"', '\\"') + '"'
+
+
+def _ssh_rel(rel):
+    """Validate a workspace-relative path for the
+    remote side: same rules as safe_path (no control
+    characters, no escape), without resolving locally."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in rel):
+        raise ValueError("control characters in path")
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise ValueError("path escapes workspace")
+    return "/".join(parts)
+
+
+_SSH_LS_RE = _ssh_re.compile(
+    r"^([-dlbcps][rwxstST-]{9})\s+\S+\s+\S+\s+\S+\s+"
+    r"(\d+)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|"
+    r"Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}:\d{2}|\d{4})"
+    r"\s+(.+)$")
+_SSH_MONTHS = {m: i + 1 for i, m in enumerate(
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])}
+
+
+def _ssh_parse_ls_line(line):
+    """One OpenSSH sftp `ls -l` output line ->
+    {name, dir, size, mtime} or None. The name is the
+    basename of the printed path. The mtime is parsed
+    from the ls date (a HH:MM stamp takes the current
+    year, stepped back one if that lands in the
+    future); the remote timezone is unknowable, so
+    remote mtimes are approximations - they only feed
+    the watch feed, never a correctness decision."""
+    m = _SSH_LS_RE.match(line.rstrip("\n"))
+    if not m:
+        return None
+    perms, size, mon, day, when, name = m.groups()
+    name = name.rsplit("/", 1)[-1]
+    if name in (".", ".."):
+        return None
+    try:
+        if ":" in when:
+            year = _ssh_time.localtime().tm_year
+            tm = _ssh_time.strptime(
+                "%s %s %s %d" % (mon, day, when, year),
+                "%b %d %H:%M %Y")
+            epoch = _ssh_time.mktime(tm)
+            if epoch > _ssh_time.time() + 86400:
+                tm = _ssh_time.strptime(
+                    "%s %s %s %d" % (mon, day, when,
+                                     year - 1),
+                    "%b %d %H:%M %Y")
+                epoch = _ssh_time.mktime(tm)
+        else:
+            tm = _ssh_time.strptime(
+                "%s %s %s" % (mon, day, when), "%b %d %Y")
+            epoch = _ssh_time.mktime(tm)
+    except (ValueError, OverflowError):
+        epoch = 0
+    return {"name": name, "dir": perms[0] == "d",
+            "size": int(size), "mtime": int(epoch * 1000)}
+
+
+class SshSession:
+    """One SSH workspace session: a ControlMaster
+    connection plus the SFTP file operations routed
+    over it. All state is in memory; the run dir
+    (control socket, transfer temps, the askpass
+    helper) is removed at close."""
+
+    def __init__(self, host, port, user, path, auth):
+        self.host = host
+        self.port = int(port)
+        self.user = user
+        self.path = path.rstrip("/") or "/"
+        self.auth = auth
+        self.state = ssh_state_dir()
+        self.run_dir = Path(_ssh_tempfile.mkdtemp(
+            prefix="ghostide-ssh-"))
+        self.ctl = self.run_dir / "ctl"
+        self.known_hosts = self.state / "known_hosts"
+        self.identity = self.state / "id_ed25519"
+        self._cache_path = None
+        self._cache_file = None
+        self._counter = 0
+
+    @property
+    def label(self):
+        p = "" if self.port == 22 else ":%d" % self.port
+        return "ssh://%s@%s%s%s" % (
+            self.user, self.host, p, self.path)
+
+    def info(self):
+        return {"host": self.host, "port": self.port,
+                "user": self.user, "path": self.path,
+                "auth": self.auth}
+
+    def _hostport(self):
+        return self.host if self.port == 22 else \
+            "[%s]:%d" % (self.host, self.port)
+
+    def _base_opts(self):
+        return ["-o", "UserKnownHostsFile="
+                + str(self.known_hosts),
+                "-o", "StrictHostKeyChecking=yes",
+                "-o", "ConnectTimeout=10"]
+
+    def _ctl_opts(self):
+        return ["-o", "ControlMaster=auto",
+                "-o", "ControlPath=" + str(self.ctl)] \
+            + self._base_opts()
+
+    def _run(self, args, timeout=30, env_extra=None,
+             inp=None):
+        env = dict(os.environ)
+        if env_extra:
+            env.update(env_extra)
+        try:
+            return subprocess.run(
+                args, capture_output=True, text=True,
+                timeout=timeout, env=env, input=inp)
+        except FileNotFoundError:
+            raise SshError(
+                "OpenSSH client not found (looked for "
+                + args[0] + ")", code="ssh-missing")
+        except subprocess.TimeoutExpired:
+            raise SshError("SSH operation timed out",
+                           code="ssh-timeout")
+
+    # ---- host keys (TOFU) ----
+
+    def keyscan(self):
+        r = self._run(
+            ["ssh-keyscan", "-p", str(self.port), "-t",
+             "ed25519,ecdsa,rsa", self.host], timeout=20)
+        out = []
+        for line in (r.stdout or "").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) >= 3:
+                out.append((parts[1], parts[2], line))
+        return out
+
+    def _stored_keys(self):
+        hp = self._hostport()
+        out = []
+        try:
+            lines = self.known_hosts.read_text() \
+                .splitlines()
+        except OSError:
+            return out
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) >= 3 and \
+                    hp in parts[0].split(","):
+                out.append((parts[1], parts[2]))
+        return out
+
+    # ---- connect / disconnect ----
+
+    def connect(self, password=None, trust=False):
+        """Returns {"status": "hostkey", ...} when the
+        host is unknown and trust was not given (no
+        connection is made), or {"status": "connected"}
+        with the master up and the folder verified."""
+        scanned = self.keyscan()
+        if not scanned:
+            raise SshError(
+                "No host key answered from "
+                + self._hostport() + " - is the SSH "
+                "server reachable?", code="ssh-unreachable")
+        stored = self._stored_keys()
+        if stored:
+            if not any((kt, kb) in stored
+                       for (kt, kb, _l) in scanned):
+                raise SshError(
+                    "The host key for " + self._hostport()
+                    + " has CHANGED since it was trusted. "
+                    "This can mean the server was rebuilt "
+                    "- or that someone is impersonating "
+                    "it. The connection was refused. If "
+                    "the change is expected, remove the "
+                    "old key from " + str(self.known_hosts)
+                    + " and connect again to re-trust.",
+                    code="host-key-changed")
+        else:
+            if not trust:
+                pick = next(
+                    (s for s in scanned
+                     if s[0] == "ssh-ed25519"), scanned[0])
+                return {"status": "hostkey",
+                        "fingerprint":
+                            _ssh_fingerprint(pick[1]),
+                        "keyType": pick[0],
+                        "host": self.host,
+                        "port": self.port}
+            with open(self.known_hosts, "a") as f:
+                for (_kt, _kb, line) in scanned:
+                    f.write(line + "\n")
+        opts = ["-fN", "-o", "ControlMaster=yes",
+                "-o", "ControlPath=" + str(self.ctl),
+                "-o", "ControlPersist=1800"] \
+            + self._base_opts()
+        env_extra = None
+        if self.auth == "key":
+            ssh_pubkey()
+            opts += ["-i", str(self.identity),
+                     "-o", "IdentitiesOnly=yes",
+                     "-o", "BatchMode=yes",
+                     "-o", "PreferredAuthentications="
+                           "publickey",
+                     "-o", "PasswordAuthentication=no"]
+        else:
+            helper = self.run_dir / "askpass.sh"
+            helper.write_text(
+                "#!/bin/sh\nprintf '%s' "
+                "\"$GHOSTIDE_SSH_PW\"\n")
+            os.chmod(helper, 0o700)
+            env_extra = {
+                "GHOSTIDE_SSH_PW": password or "",
+                "SSH_ASKPASS": str(helper),
+                "SSH_ASKPASS_REQUIRE": "force",
+                "DISPLAY": "ghostide"}
+            opts += ["-o", "PreferredAuthentications="
+                           "password",
+                     "-o", "PubkeyAuthentication=no",
+                     "-o", "NumberOfPasswordPrompts=1"]
+        r = self._run(
+            ["ssh", "-p", str(self.port)] + opts
+            + ["%s@%s" % (self.user, self.host)],
+            timeout=40, env_extra=env_extra)
+        if r.returncode != 0:
+            err = (r.stderr or "").strip()
+            if "Permission denied" in err:
+                raise SshError(
+                    "Authentication failed for %s@%s "
+                    "(Permission denied). " % (
+                        self.user, self.host)
+                    + ("The app key was rejected - "
+                       "install the app public key in "
+                       "the server account's "
+                       "authorized_keys, or check that "
+                       "the account allows key logins."
+                       if self.auth == "key" else
+                       "The password was rejected."),
+                    code="auth-failed")
+            if "Host key verification failed" in err:
+                raise SshError(
+                    "Host key verification failed for "
+                    + self._hostport() + ".",
+                    code="host-key-changed")
+            raise SshError(
+                "SSH connect failed: " + err[-400:],
+                code="ssh-failed")
+        try:
+            parent = self.path.rsplit("/", 1)[0] or "/"
+            base = self.path.rsplit("/", 1)[-1]
+            ent = next((e for e in self._ls(parent)
+                        if e["name"] == base), None)
+            if ent is not None and not ent["dir"]:
+                raise SshError(
+                    self.path + " is a file, not a "
+                    "folder.", code="ssh-badpath")
+            self._ls(self.path)
+        except SshError as e:
+            self.close()
+            if e.code == "ssh-badpath":
+                raise
+            raise SshError(
+                "Connected, but the remote folder "
+                + self.path + " could not be listed - "
+                "check the path.", code="ssh-badpath")
+        return {"status": "connected"}
+
+    def close(self):
+        try:
+            self._run(
+                ["ssh", "-O", "exit", "-p",
+                 str(self.port)] + self._ctl_opts()
+                + ["%s@%s" % (self.user, self.host)],
+                timeout=10)
+        except Exception:
+            pass
+        self._cache_path = None
+        self._cache_file = None
+        _ssh_shutil.rmtree(self.run_dir,
+                           ignore_errors=True)
+
+    # ---- SFTP plumbing ----
+
+    def _sftp(self, commands, timeout=60):
+        args = ["sftp", "-b", "-", "-P", str(self.port)] \
+            + self._ctl_opts() \
+            + ["%s@%s" % (self.user, self.host)]
+        r = self._run(args, timeout=timeout,
+                      inp="\n".join(commands) + "\n")
+        if r.returncode != 0:
+            err = ((r.stderr or "").strip()
+                   or (r.stdout or "").strip())
+            if "Permission denied" in err:
+                raise SshError(
+                    "The SSH session is no longer "
+                    "authenticated (it may have expired "
+                    "or dropped). Reconnect to continue.",
+                    code="ssh-down")
+            if "Connection closed" in err or \
+                    "Connection reset" in err or \
+                    "Broken pipe" in err or \
+                    "Connection refused" in err:
+                raise SshError(
+                    "The SSH connection dropped. "
+                    "Reconnect and try again.",
+                    code="ssh-down")
+            raise SshError(
+                "SFTP failed: " + err[-400:],
+                code="ssh-failed")
+        return r.stdout or ""
+
+    def _ls(self, absdir):
+        out = self._sftp(["ls -l " + _ssh_q(absdir)])
+        entries = []
+        for line in out.splitlines():
+            if line.startswith("sftp> "):
+                continue
+            e = _ssh_parse_ls_line(line)
+            if e:
+                entries.append(e)
+        return entries
+
+    def _abs(self, rel):
+        return self.path + "/" + rel if rel else self.path
+
+    def _tmp(self, tag):
+        self._counter += 1
+        return self.run_dir / ("%s-%d" % (tag,
+                                          self._counter))
+
+    def _drop_cache(self, rel):
+        if self._cache_path == rel:
+            self._cache_path = None
+            self._cache_file = None
+
+    # ---- file operations (the /api surface) ----
+
+    def list_files(self):
+        out_entries = []
+        pending = [""]
+        while pending and len(out_entries) < SSH_LIST_MAX:
+            batch = pending[:40]
+            pending = pending[40:]
+            cmds = ["ls -l " + _ssh_q(self._abs(rel))
+                    for rel in batch]
+            out = self._sftp(cmds)
+            sections = [[] for _ in batch]
+            cur = -1
+            for line in out.splitlines():
+                if line.startswith("sftp> "):
+                    cur += 1
+                    continue
+                if 0 <= cur < len(sections):
+                    e = _ssh_parse_ls_line(line)
+                    if e:
+                        sections[cur].append(e)
+            for rel, entries in zip(batch, sections):
+                for e in entries:
+                    if e["name"].startswith("."):
+                        continue
+                    child = (rel + "/" + e["name"]) \
+                        if rel else e["name"]
+                    if e["dir"]:
+                        out_entries.append(
+                            {"path": child, "type": "dir"})
+                        pending.append(child)
+                    else:
+                        out_entries.append(
+                            {"path": child, "type": "file",
+                             "size": e["size"],
+                             "mtime": e["mtime"]})
+                    if len(out_entries) >= SSH_LIST_MAX:
+                        break
+        return out_entries
+
+    def read_text(self, rel):
+        tmp = self._tmp("dl")
+        try:
+            self._sftp(["get " + _ssh_q(self._abs(rel))
+                        + " " + _ssh_q(str(tmp))])
+            return tmp.read_bytes().decode(
+                "utf-8", errors="replace")
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+    def read_chunk(self, rel, offset, length):
+        parent_rel = rel.rsplit("/", 1)[0] \
+            if "/" in rel else ""
+        base = rel.rsplit("/", 1)[-1]
+        ent = next((e for e in self._ls(
+            self._abs(parent_rel))
+            if e["name"] == base), None)
+        if ent is None or ent["dir"]:
+            raise ValueError("no such file")
+        size = ent["size"]
+        if size > SSH_CHUNK_CACHE_MAX:
+            raise ValueError(
+                "file is too large for the remote "
+                "chunk viewer (over 64 MiB)")
+        if self._cache_path != rel:
+            cache = self.run_dir / "chunkcache"
+            self._sftp(["get " + _ssh_q(self._abs(rel))
+                        + " " + _ssh_q(str(cache))])
+            self._cache_file = cache
+            self._cache_path = rel
+        chunk = read_file_chunk(self._cache_file,
+                                offset, length)
+        chunk["path"] = rel
+        return chunk
+
+    def write_text(self, rel, text):
+        parent_rel = rel.rsplit("/", 1)[0] \
+            if "/" in rel else ""
+        if parent_rel:
+            self.mkdir_p(parent_rel)
+        tmp_local = self._tmp("up")
+        tmp_local.write_bytes(text.encode("utf-8"))
+        abs_p = self._abs(rel)
+        parent = abs_p.rsplit("/", 1)[0]
+        base = abs_p.rsplit("/", 1)[1]
+        tmp_remote = parent + "/." + base \
+            + ".ghostide-tmp-%d" % os.getpid()
+        try:
+            self._sftp(["put " + _ssh_q(str(tmp_local))
+                        + " " + _ssh_q(tmp_remote)])
+            try:
+                self._sftp(["rename "
+                            + _ssh_q(tmp_remote)
+                            + " " + _ssh_q(abs_p)])
+            except SshError:
+                # Some servers refuse rename-over-
+                # existing: remove the target and
+                # rename again (the one non-atomic
+                # window - see KNOWN_ISSUES).
+                self._sftp(["rm " + _ssh_q(abs_p)])
+                self._sftp(["rename "
+                            + _ssh_q(tmp_remote)
+                            + " " + _ssh_q(abs_p)])
+            self._drop_cache(rel)
+        except SshError:
+            try:
+                self._sftp(["rm " + _ssh_q(tmp_remote)],
+                           timeout=15)
+            except SshError:
+                pass
+            raise
+        finally:
+            try:
+                tmp_local.unlink()
+            except OSError:
+                pass
+
+    def delete(self, rel):
+        parent_rel = rel.rsplit("/", 1)[0] \
+            if "/" in rel else ""
+        base = rel.rsplit("/", 1)[-1]
+        entries = self._ls(self._abs(parent_rel))
+        ent = next((e for e in entries
+                    if e["name"] == base), None)
+        if ent is None:
+            raise SshError("no such file: " + rel,
+                           code="ssh-failed")
+        if not ent["dir"]:
+            self._sftp(["rm " + _ssh_q(self._abs(rel))])
+            self._drop_cache(rel)
+            return
+        files, dirs, stack = [], [], [rel]
+        while stack:
+            d = stack.pop()
+            for e in self._ls(self._abs(d)):
+                if e["name"].startswith("."):
+                    continue
+                child = d + "/" + e["name"]
+                if e["dir"]:
+                    dirs.append(child)
+                    stack.append(child)
+                else:
+                    files.append(child)
+        cmds = ["rm " + _ssh_q(self._abs(f))
+                for f in files]
+        for d in sorted(dirs, key=len, reverse=True):
+            cmds.append("rmdir " + _ssh_q(self._abs(d)))
+        cmds.append("rmdir " + _ssh_q(self._abs(rel)))
+        for i in range(0, len(cmds), 100):
+            self._sftp(cmds[i:i + 100])
+        self._drop_cache(rel)
+
+    def mkdir_p(self, rel):
+        cur = self.path
+        for part in rel.split("/"):
+            if not part:
+                continue
+            cur = cur + "/" + part
+            try:
+                self._ls(cur)
+            except SshError:
+                self._sftp(["mkdir " + _ssh_q(cur)])
+
+    def rename(self, src_rel, dst_rel):
+        def exists(rel):
+            parent_rel = rel.rsplit("/", 1)[0] \
+                if "/" in rel else ""
+            base = rel.rsplit("/", 1)[-1]
+            try:
+                entries = self._ls(self._abs(parent_rel))
+            except SshError:
+                return False
+            return any(e["name"] == base
+                       for e in entries)
+        if not exists(src_rel):
+            raise SshError("no such file: " + src_rel,
+                           code="ssh-failed")
+        if exists(dst_rel):
+            raise SshError("already exists: " + dst_rel,
+                           code="ssh-failed")
+        parent_rel = dst_rel.rsplit("/", 1)[0] \
+            if "/" in dst_rel else ""
+        if parent_rel:
+            self.mkdir_p(parent_rel)
+        self._sftp(["rename " + _ssh_q(self._abs(src_rel))
+                    + " " + _ssh_q(self._abs(dst_rel))])
+        self._drop_cache(src_rel)
+
+
+SSH_SESSION = None
+SSH_PREV_WORKSPACE = None
+
+
+def ssh_active():
+    return SSH_SESSION is not None
+
+
+def ssh_guard(handler, allowed):
+    """True when the request may proceed. While an
+    SSH session is active, any /api route outside the
+    allowlist gets the honest refusal."""
+    if SSH_SESSION is None:
+        return True
+    parsed_path = handler.path.split("?", 1)[0]
+    if not parsed_path.startswith("/api/"):
+        return True
+    if parsed_path in allowed:
+        return True
+    handler.send_json(
+        {"error": SSH_REFUSAL, "code": "ssh-workspace"},
+        status=400)
+    return False
 
 
 # ---------------- Phase 2: desktop power tools ----------------
@@ -8599,12 +9253,108 @@ class Handler(SimpleHTTPRequestHandler):
                      if run is not None else None),
              "files": files})
 
+    # ---------- v3.51: SSH remote workspaces ----------
+
+    def _ssh_host_only(self):
+        if self.client_address[0] in ("127.0.0.1", "::1"):
+            return True
+        self.send_json(
+            {"error": "SSH connections are set up "
+                      "on the host"}, status=403)
+        return False
+
+    def _ssh_connect(self):
+        global SSH_SESSION, SSH_PREV_WORKSPACE
+        if not self._ssh_host_only():
+            return None
+        data = self.read_json()
+        host = str(data.get("host", "")).strip()
+        user = str(data.get("user", "")).strip()
+        path = str(data.get("path", "")).strip()
+        auth = str(data.get("auth", "key")).strip()
+        try:
+            port = int(data.get("port") or 22)
+        except (TypeError, ValueError):
+            port = -1
+        if not host or any(c.isspace() for c in host) \
+                or "@" in host or "/" in host:
+            return self.send_json(
+                {"error": "a valid host is required"},
+                status=400)
+        if not user or any(c.isspace() for c in user) \
+                or "@" in user:
+            return self.send_json(
+                {"error": "a valid user is required"},
+                status=400)
+        if not path.startswith("/"):
+            return self.send_json(
+                {"error": "the remote folder must be "
+                          "an absolute path"},
+                status=400)
+        if port < 1 or port > 65535:
+            return self.send_json(
+                {"error": "a valid port is required"},
+                status=400)
+        if auth not in ("key", "password"):
+            return self.send_json(
+                {"error": "auth must be \"key\" or "
+                          "\"password\""}, status=400)
+        password = data.get("password")
+        if auth == "password" and not password:
+            return self.send_json(
+                {"error": "a password is required for "
+                          "password auth (it is kept in "
+                          "memory only and never saved)"},
+                status=400)
+        session = SshSession(host, port, user, path, auth)
+        try:
+            result = session.connect(
+                password=password,
+                trust=bool(data.get("trust")))
+        except SshError as e:
+            session.close()
+            return self.send_json(
+                {"error": str(e), "code": e.code},
+                status=409 if e.code == "host-key-changed"
+                else 400)
+        if result.get("status") == "hostkey":
+            session.close()
+            return self.send_json(result)
+        if SSH_SESSION is not None:
+            SSH_SESSION.close()
+        else:
+            SSH_PREV_WORKSPACE = WORKSPACE
+        SSH_SESSION = session
+        return self.send_json(
+            {"ok": True, "workspace": session.label,
+             "remote": True, "ssh": session.info()})
+
+    def _ssh_disconnect(self):
+        global SSH_SESSION, SSH_PREV_WORKSPACE, WORKSPACE
+        if not self._ssh_host_only():
+            return None
+        if SSH_SESSION is not None:
+            SSH_SESSION.close()
+            SSH_SESSION = None
+        if SSH_PREV_WORKSPACE is not None:
+            WORKSPACE = SSH_PREV_WORKSPACE
+            SSH_PREV_WORKSPACE = None
+            _term_kill()
+            _repl_kill()
+            if _LSP is not None:
+                _LSP.shutdown_all()
+        return self.send_json(
+            {"ok": True, "workspace": str(WORKSPACE),
+             "trusted": workspace_trusted()})
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         try:
             if not self._pair_gate(parsed.path):
                 return self.send_json(
                     {"error": "pairing required"}, status=401)
+            if not ssh_guard(self, SSH_ALLOWED_GET):
+                return None
             if parsed.path in TRUST_EXEC_ROUTES \
                     and not workspace_trusted():
                 return _trust_denied(self)
@@ -8628,7 +9378,9 @@ class Handler(SimpleHTTPRequestHandler):
                      "lsp": get_lsp().status_summary(),
                      "portable": PORTABLE,
                      "trusted": workspace_trusted(),
-                     "workspace": str(WORKSPACE)})
+                     "workspace": SSH_SESSION.label
+                        if SSH_SESSION is not None
+                        else str(WORKSPACE)})
             if parsed.path == "/api/eco/tools":
                 return self.send_json({"tools": eco_tools_state()})
             if parsed.path == "/api/eco/info":
@@ -8703,6 +9455,15 @@ class Handler(SimpleHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             if parsed.path == "/api/files":
+                if SSH_SESSION is not None:
+                    try:
+                        return self.send_json(
+                            {"files":
+                             SSH_SESSION.list_files()})
+                    except SshError as e:
+                        return self.send_json(
+                            {"error": str(e),
+                             "code": e.code}, status=400)
                 out = []
                 for p in sorted(WORKSPACE.rglob("*")):
                     if any(part.startswith(".") for part in
@@ -8871,6 +9632,18 @@ class Handler(SimpleHTTPRequestHandler):
                     "map": _repo_map(budget)})
             if parsed.path == "/api/file":
                 rel = urllib.parse.parse_qs(parsed.query)["path"][0]
+                if SSH_SESSION is not None:
+                    try:
+                        return self.send_json(
+                            {"path": rel, "content":
+                             SSH_SESSION.read_text(
+                                 _ssh_rel(rel))})
+                    except (SshError, ValueError) as e:
+                        return self.send_json(
+                            {"error": str(e),
+                             "code": getattr(
+                                 e, "code", None)},
+                            status=400)
                 p = safe_path(rel)
                 return self.send_json(
                     {"path": rel, "content": p.read_text(errors="replace")})
@@ -8890,6 +9663,10 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.send_json(
                         {"error": "bad offset/length"}, 400)
                 try:
+                    if SSH_SESSION is not None:
+                        chunk = SSH_SESSION.read_chunk(
+                            _ssh_rel(rel), offset, length)
+                        return self.send_json(chunk)
                     p = safe_path(rel)
                     if not p.is_file():
                         return self.send_json(
@@ -8897,15 +9674,50 @@ class Handler(SimpleHTTPRequestHandler):
                     chunk = read_file_chunk(p, offset, length)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
+                except SshError as e:
+                    return self.send_json(
+                        {"error": str(e), "code": e.code},
+                        status=400)
                 chunk["path"] = rel
                 return self.send_json(chunk)
             if parsed.path == "/api/workspace":
+                if SSH_SESSION is not None:
+                    return self.send_json({
+                        "workspace": SSH_SESSION.label,
+                        "remote": True,
+                        "ssh": SSH_SESSION.info(),
+                        "trusted": False,
+                        "portable": PORTABLE})
                 return self.send_json({
                     "workspace": str(WORKSPACE),
                     "trusted": workspace_trusted(),
                     "portable": PORTABLE})
+            if parsed.path == "/api/ssh/pubkey":
+                # v3.51: the app's SSH public key (the
+                # connect dialog shows it for installation
+                # into the server account's
+                # authorized_keys). Host-only, like the
+                # other settings-bearing routes.
+                if self.client_address[0] not in (
+                        "127.0.0.1", "::1"):
+                    return self.send_json(
+                        {"error": "the SSH key is shown "
+                                  "on the host"}, status=403)
+                try:
+                    return self.send_json(
+                        {"pubkey": ssh_pubkey()})
+                except SshError as e:
+                    return self.send_json(
+                        {"error": str(e), "code": e.code},
+                        status=400)
             if parsed.path == "/api/trust":
                 # D7: the open workspace's trust state.
+                if SSH_SESSION is not None:
+                    return self.send_json({
+                        "workspace": SSH_SESSION.label,
+                        "trusted": False,
+                        "decision": None,
+                        "remote": True})
                 return self.send_json({
                     "workspace": str(WORKSPACE),
                     "trusted": workspace_trusted(),
@@ -9454,7 +10266,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"error": str(e)}, status=400)
 
     def do_POST(self):
-        global WORKSPACE, MODEL, MODEL_NAME
+        global WORKSPACE, MODEL, MODEL_NAME, SSH_SESSION, \
+            SSH_PREV_WORKSPACE
         parsed = urllib.parse.urlparse(self.path)
         try:
             if not self._pair_gate(parsed.path):
@@ -9464,6 +10277,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(
                     {"error": "view-only guest"},
                     status=403)
+            if not ssh_guard(self, SSH_ALLOWED_POST):
+                return None
             if parsed.path in TRUST_EXEC_ROUTES \
                     and not workspace_trusted():
                 return _trust_denied(self)
@@ -9673,6 +10488,19 @@ class Handler(SimpleHTTPRequestHandler):
                     {"ok": True, "path": path, "record": data})
             if parsed.path == "/api/file":
                 data = self.read_json()
+                if SSH_SESSION is not None:
+                    try:
+                        SSH_SESSION.write_text(
+                            _ssh_rel(data["path"]),
+                            data.get("content", ""))
+                    except (SshError, ValueError) as e:
+                        return self.send_json(
+                            {"error": str(e),
+                             "code": getattr(
+                                 e, "code", None)},
+                            status=400)
+                    return self.send_json(
+                        {"ok": True, "path": data["path"]})
                 p = safe_path(data["path"])
                 p.parent.mkdir(parents=True, exist_ok=True)
                 snapshot_history(p, data.get("content", ""))
@@ -9695,6 +10523,18 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": True, "path": data["path"]})
             if parsed.path == "/api/dir":
                 data = self.read_json()
+                if SSH_SESSION is not None:
+                    try:
+                        SSH_SESSION.mkdir_p(
+                            _ssh_rel(data["path"]))
+                    except (SshError, ValueError) as e:
+                        return self.send_json(
+                            {"error": str(e),
+                             "code": getattr(
+                                 e, "code", None)},
+                            status=400)
+                    return self.send_json(
+                        {"ok": True, "path": data["path"]})
                 p = safe_path(data["path"])
                 if p == WORKSPACE:
                     raise ValueError("workspace root already exists")
@@ -9702,6 +10542,19 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": True, "path": data["path"]})
             if parsed.path == "/api/file/rename":
                 data = self.read_json()
+                if SSH_SESSION is not None:
+                    try:
+                        SSH_SESSION.rename(
+                            _ssh_rel(data["from"]),
+                            _ssh_rel(data["to"]))
+                    except (SshError, ValueError) as e:
+                        return self.send_json(
+                            {"error": str(e),
+                             "code": getattr(
+                                 e, "code", None)},
+                            status=400)
+                    return self.send_json(
+                        {"ok": True, "path": data["to"]})
                 src = safe_path(data["from"])
                 dst = safe_path(data["to"])
                 if not src.exists():
@@ -10055,6 +10908,18 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"peers": pair_snapshot()})
             if parsed.path == "/api/file/delete":
                 data = self.read_json()
+                if SSH_SESSION is not None:
+                    try:
+                        SSH_SESSION.delete(
+                            _ssh_rel(data["path"]))
+                    except (SshError, ValueError) as e:
+                        return self.send_json(
+                            {"error": str(e),
+                             "code": getattr(
+                                 e, "code", None)},
+                            status=400)
+                    return self.send_json(
+                        {"ok": True, "path": data["path"]})
                 p = safe_path(data["path"])
                 if p == WORKSPACE:
                     raise ValueError("cannot delete the workspace root")
@@ -10065,11 +10930,21 @@ class Handler(SimpleHTTPRequestHandler):
                 else:
                     p.unlink()
                 return self.send_json({"ok": True, "path": data["path"]})
+            if parsed.path == "/api/ssh/connect":
+                return self._ssh_connect()
+            if parsed.path == "/api/ssh/disconnect":
+                return self._ssh_disconnect()
             if parsed.path == "/api/workspace":
                 data = self.read_json()
                 p = Path(data["path"]).expanduser().resolve()
                 if not p.is_dir():
                     raise ValueError("not a folder: " + data["path"])
+                if SSH_SESSION is not None:
+                    # Switching to a local folder ends
+                    # the SSH session first.
+                    SSH_SESSION.close()
+                    SSH_SESSION = None
+                    SSH_PREV_WORKSPACE = None
                 WORKSPACE = p
                 _term_kill()
                 _repl_kill()

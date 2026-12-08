@@ -4585,6 +4585,10 @@ function applyDiagnostics() {
 }
 
 async function lspOpenFile(path, content) {
+  /* v3.51.0: no language server for remote files -
+     the server refuses /api/lsp/* on SSH workspaces;
+     don't even ask. */
+  if (wsRemote) return;
   if (!lspEnabled() || !lspLangFor(path) ||
       lspOpenPaths.has(path)) return;
   /* v3.28: Large File Mode - no LSP didOpen for a
@@ -8011,6 +8015,7 @@ $("chatText").addEventListener("keydown", (e) => {
 
 /* ---------------- Phase 2: run / git / workspace / find ------- */
 $("runBtn").onclick = async () => {
+  if (sshRefuse()) return;
   if (!currentFile) { alert("Open a file first."); return; }
   if (dirty) await saveFile();
   $("runPane").classList.remove("hidden");
@@ -8296,6 +8301,14 @@ async function refreshGit() {
   refreshGhRemote();
   const box = $("gitChanges");
   if (!box) return;
+  if (wsRemote) {
+    /* v3.51.0: git is local-only; say so in the panel
+       instead of asking the server (it refuses too). */
+    $("gitBranch").textContent = SSH_REFUSAL;
+    $("gitLog").textContent = "";
+    box.textContent = "";
+    return;
+  }
   try {
     const r = await fetch("/api/git/status");
     const d = await r.json();
@@ -9172,15 +9185,87 @@ $("commitBtn").onclick = async () => {
   refreshGit();
 };
 
+/*@@SSHWS@@*/
+/* v3.51.0: SSH remote workspaces - the pure web half.
+   A remote workspace is labelled ssh://user@host[:port]/path
+   everywhere (switcher, recents, chat-history scope), and the
+   connect dialog talks to the server-side backend
+   (/api/ssh/connect, /api/ssh/disconnect, /api/ssh/pubkey)
+   which owns the OpenSSH transport and the credentials.
+   The password only ever travels in the connect request
+   body; it is never written to localStorage, settings or
+   history from here either. Run/git/agent/search/LSP refuse
+   on remote workspaces with SSH_REFUSAL (the server refuses
+   them too - this layer is the friendly front door). */
+const SSH_REFUSAL = "Not available for SSH workspaces yet: " +
+  "this workspace is a remote folder over SSH. Browsing, " +
+  "opening, editing and saving files work; run, git, agent, " +
+  "search and language features are local-only for now.";
+function sshLabel(user, host, port, path) {
+  return "ssh://" + user + "@" + host +
+    (port === 22 ? "" : ":" + port) + path;
+}
+function isSshLabel(s) {
+  return typeof s === "string" && s.indexOf("ssh://") === 0;
+}
+function parseSshLabel(s) {
+  if (!isSshLabel(s)) return null;
+  const m = /^ssh:\/\/([^@/]+)@([^/:]+)(?::(\d+))?(\/.*)$/
+    .exec(s);
+  if (!m) return null;
+  return { user: m[1], host: m[2],
+           port: m[3] ? parseInt(m[3], 10) : 22,
+           path: m[4] };
+}
+function validateSshForm(f) {
+  if (!f.host) return "Host is required.";
+  if (/[\s/@]/.test(f.host)) return "Bad host.";
+  if (!f.user) return "User is required.";
+  if (/[\s/@]/.test(f.user)) return "Bad user.";
+  if (!f.port || f.port < 1 || f.port > 65535)
+    return "Port must be 1-65535.";
+  if (!f.path || f.path.charAt(0) !== "/")
+    return "Remote folder must be an absolute path " +
+      "(start with /).";
+  if (f.auth !== "key" && f.auth !== "password")
+    return "Pick an authentication method.";
+  if (f.auth === "password" && !f.password)
+    return "A password is required for password auth " +
+      "(it is never saved).";
+  return null;
+}
+function sshChipText(info) {
+  if (!info) return "";
+  return "🔌 Remote (SSH): " + info.user + "@" + info.host +
+    (info.port === 22 ? "" : ":" + info.port) + " " + info.path;
+}
+try { window.__ghostSshWs = { SSH_REFUSAL, sshLabel,
+  parseSshLabel, isSshLabel, validateSshForm, sshChipText };
+} catch (e) {}
+
 /* Workspace switching (2.1) + recents */
 let wsRecents = JSON.parse(
   localStorage.getItem("ghostide-recent-workspaces") || "[]");
+/* v3.51.0: true while the open workspace is an SSH
+   remote folder; local-only features check this and
+   refuse with SSH_REFUSAL (the server refuses too). */
+let wsRemote = false;
+let wsRemoteInfo = null;
 async function refreshWsLabel() {
   try {
     const r = await fetch("/api/workspace");
     const d = await r.json();
     $("wsPath").textContent = "📂 " + (d.workspace || "");
     $("wsPath").title = d.workspace || "";
+    wsRemote = !!d.remote;
+    wsRemoteInfo = d.ssh || null;
+    const chip = $("wsRemoteChip");
+    if (chip) {
+      chip.textContent = wsRemote
+        ? sshChipText(wsRemoteInfo
+            || parseSshLabel(d.workspace || "")) : "";
+      chip.classList.toggle("hidden", !wsRemote);
+    }
     const scope = d.workspace || "on-device";
     if (scope !== historyScope) {
       historyScope = scope;
@@ -9192,21 +9277,46 @@ async function refreshWsLabel() {
 }
 $("wsBtn").onclick = async () => {
   const cur = await refreshWsLabel();
-  if (cur === "on-device") {
-    alert("On the phone, the workspace is the app's own folder. " +
-          "Use Import / Export in the app menu to move files.");
-    return;
-  }
   const m = $("wsMenu");
   m.innerHTML = "";
-  const open = document.createElement("button");
-  open.textContent = "Open folder…";
-  open.onclick = () => {
+  if (cur !== "on-device" && !wsRemote) {
+    const open = document.createElement("button");
+    open.textContent = "Open folder…";
+    open.onclick = () => {
+      m.classList.add("hidden");
+      const p = prompt("Folder path to open as workspace:", cur || "");
+      if (p) switchWorkspace(p);
+    };
+    m.appendChild(open);
+  }
+  /* v3.51.0: SSH remote folders, on desktop and phone. */
+  const sshBtn = document.createElement("button");
+  sshBtn.textContent = "Open remote folder (SSH)…";
+  sshBtn.onclick = () => {
     m.classList.add("hidden");
-    const p = prompt("Folder path to open as workspace:", cur || "");
-    if (p) switchWorkspace(p);
+    openSshPanel(isSshLabel(cur) ? cur : null);
   };
-  m.appendChild(open);
+  m.appendChild(sshBtn);
+  if (wsRemote) {
+    const disc = document.createElement("button");
+    disc.textContent = "Disconnect SSH";
+    disc.onclick = async () => {
+      m.classList.add("hidden");
+      await disconnectSsh();
+    };
+    m.appendChild(disc);
+  }
+  if (cur === "on-device" && !wsRemote) {
+    const note = document.createElement("button");
+    note.textContent = "On-device workspace (fixed)";
+    note.onclick = () => {
+      m.classList.add("hidden");
+      alert("On the phone, the local workspace is the app's own " +
+            "folder. Use Import / Export in the app menu to move " +
+            "files - or open a remote folder over SSH.");
+    };
+    m.appendChild(note);
+  }
   for (const p of wsRecents) {
     if (p === cur) continue;
     const b = document.createElement("button");
@@ -9223,6 +9333,11 @@ document.addEventListener("click", (e) => {
     m.classList.add("hidden");
 });
 async function switchWorkspace(p, quiet) {
+  /* v3.51.0: an ssh:// recent reopens the connect
+     dialog (the server holds no session for it after
+     a restart, and the password - if any - is never
+     stored), never the plain workspace POST. */
+  if (isSshLabel(p)) { openSshPanel(p); return true; }
   const d = await postJson("/api/workspace", { path: p });
   if (d.error) {
     /* v3.37.0: quiet callers (the home-screen shortcut
@@ -9232,8 +9347,14 @@ async function switchWorkspace(p, quiet) {
     if (!quiet) alert(d.error);
     return false;
   }
-  wsRecents = [d.workspace,
-    ...wsRecents.filter((x) => x !== d.workspace)].slice(0, 6);
+  finishWorkspaceSwitch(d.workspace);
+  return true;
+}
+/* v3.51.0: the shared post-switch reset, used by local
+   switches and by SSH connect/disconnect alike. */
+function finishWorkspaceSwitch(label) {
+  wsRecents = [label,
+    ...wsRecents.filter((x) => x !== label)].slice(0, 6);
   localStorage.setItem("ghostide-recent-workspaces",
     JSON.stringify(wsRecents));
   pushLauncherState();
@@ -9244,7 +9365,7 @@ async function switchWorkspace(p, quiet) {
   currentFile = null;
   dirty = false;
   view.setState(EditorState.create({
-    doc: "// Workspace: " + d.workspace + "\n",
+    doc: "// Workspace: " + label + "\n",
     extensions: baseExtensions(null) }));
   $("currentFile").textContent = "no file open";
   setSaveState("");
@@ -9252,8 +9373,122 @@ async function switchWorkspace(p, quiet) {
   refreshWsLabel();
   loadFiles();
   refreshTrustUI(true);
+}
+
+/* v3.51.0: the SSH connect dialog. The form state lives
+   in the panel's inputs only; the password field is
+   cleared on close and on success, and its value is
+   sent solely in the /api/ssh/connect request body. */
+let sshPendingTrust = false;
+function sshFormValues() {
+  return {
+    host: $("sshHost").value.trim(),
+    port: parseInt($("sshPort").value, 10) || 0,
+    user: $("sshUser").value.trim(),
+    path: $("sshPath").value.trim(),
+    auth: $("sshAuthPw").checked ? "password" : "key",
+    password: $("sshPassword").value,
+  };
+}
+function sshShowError(msg) {
+  const e = $("sshError");
+  e.textContent = msg || "";
+  e.classList.toggle("hidden", !msg);
+}
+function openSshPanel(prefillLabel) {
+  const info = prefillLabel ? parseSshLabel(prefillLabel)
+                            : null;
+  if (info) {
+    $("sshHost").value = info.host;
+    $("sshPort").value = info.port;
+    $("sshUser").value = info.user;
+    $("sshPath").value = info.path;
+  }
+  $("sshPassword").value = "";
+  sshPendingTrust = false;
+  $("sshFpRow").classList.add("hidden");
+  sshShowError("");
+  sshSyncAuthRows();
+  $("sshPanel").classList.remove("hidden");
+  fetch("/api/ssh/pubkey").then((r) => r.json())
+    .then((d) => {
+      if (d.pubkey) $("sshPubkey").value = d.pubkey;
+    }).catch(() => {});
+  $("sshHost").focus();
+}
+function closeSshPanel() {
+  $("sshPanel").classList.add("hidden");
+  $("sshPassword").value = "";
+  sshPendingTrust = false;
+}
+function sshSyncAuthRows() {
+  const pw = $("sshAuthPw").checked;
+  $("sshPwRow").classList.toggle("hidden", !pw);
+  $("sshKeyRow").classList.toggle("hidden", pw);
+}
+async function sshAttemptConnect(trust) {
+  const f = sshFormValues();
+  const err = validateSshForm(f);
+  if (err) { sshShowError(err); return; }
+  sshShowError("");
+  $("sshConnectBtn").disabled = true;
+  try {
+    const d = await postJson("/api/ssh/connect", {
+      host: f.host, port: f.port, user: f.user,
+      path: f.path, auth: f.auth,
+      password: f.auth === "password" ? f.password : "",
+      trust: !!trust,
+    });
+    if (d.status === "hostkey") {
+      /* TOFU: show the fingerprint; nothing connected
+         yet. The Trust button re-runs the attempt with
+         trust set - the password (if any) is re-read
+         from the field, never from storage. */
+      sshPendingTrust = true;
+      $("sshFingerprint").textContent = d.fingerprint || "";
+      $("sshKeyType").textContent = d.keyType || "";
+      $("sshFpRow").classList.remove("hidden");
+      return;
+    }
+    if (d.error) { sshShowError(d.error); return; }
+    if (d.ok && d.workspace) {
+      const label = d.workspace;
+      closeSshPanel();
+      finishWorkspaceSwitch(label);
+      addMsg("SYSTEM", "Connected to remote workspace " +
+             label + " - browsing, editing and saving " +
+             "work; run/git/agent/search stay local-only.");
+    }
+  } finally {
+    $("sshConnectBtn").disabled = false;
+  }
+}
+async function disconnectSsh() {
+  const d = await postJson("/api/ssh/disconnect", {});
+  if (d.error) { alert(d.error); return; }
+  finishWorkspaceSwitch(d.workspace || "on-device");
+  addMsg("SYSTEM", "Disconnected the SSH workspace.");
+}
+/* v3.51.0: local-only features call this first on a
+   remote workspace; returns true when it refused. */
+function sshRefuse() {
+  if (!wsRemote) return false;
+  alert(SSH_REFUSAL);
   return true;
 }
+$("sshClose").onclick = closeSshPanel;
+$("sshCancelBtn").onclick = closeSshPanel;
+$("sshAuthKey").onchange = sshSyncAuthRows;
+$("sshAuthPw").onchange = sshSyncAuthRows;
+$("sshConnectBtn").onclick = () => sshAttemptConnect(false);
+$("sshTrustBtn").onclick = () => sshAttemptConnect(true);
+$("sshCopyKey").onclick = () => {
+  $("sshPubkey").select();
+  try { document.execCommand("copy"); } catch (e) {}
+  if (navigator.clipboard)
+    navigator.clipboard.writeText($("sshPubkey").value)
+      .catch(() => {});
+};
 
 /*@@LAUNCHER@@*/
 /* v3.37.0: home-screen shortcuts + widget state.
@@ -9399,7 +9634,10 @@ window.__ghostShortcuts = {
 /*@@LAUNCHER-END@@*/
 
 /* Project find / replace (2.5) */
-$("findBtn").onclick = () => $("findPanel").classList.toggle("hidden");
+$("findBtn").onclick = () => {
+  if (sshRefuse()) return;
+  $("findPanel").classList.toggle("hidden");
+};
 $("findClose").onclick = () => $("findPanel").classList.add("hidden");
 /* Cycle 7 I17: the find text itself persists - a
    reload mid-hunt should not cost you the query. */
@@ -12694,6 +12932,7 @@ if (termSliceBtn)
 const termRunFileBtn = $("termRunFile");
 if (termRunFileBtn)
   termRunFileBtn.onclick = async () => {
+    if (sshRefuse()) return;
     /* Cycle 3 I7: run the editor's current file in the
        REPL session (the in-editor text, so unsaved work
        counts; capped so a huge file can't flood it). */
@@ -16496,8 +16735,14 @@ function openTermPane(mode) {
   }
   $("termCmd").focus();
 }
-$("toolTerminal").onclick = () => openTermPane("shell");
-$("toolRepl").onclick = () => openTermPane("repl");
+$("toolTerminal").onclick = () => {
+  if (sshRefuse()) return;
+  openTermPane("shell");
+};
+$("toolRepl").onclick = () => {
+  if (sshRefuse()) return;
+  openTermPane("repl");
+};
 $("termClose").onclick = () => $("termPane").classList.add("hidden");
 $("termReset").onclick = async () => {
   await postJson(termMode === "repl"
@@ -16721,6 +16966,7 @@ async function formatCurrentFile() {
 /* Problems panel: syntax check rendered as a list, tap to jump. */
 async function runProblems() {
   hideTools();
+  if (sshRefuse()) return;
   if (!currentFile) { alert("Open a file first."); return; }
   $("todoTitle").textContent = "Problems: " + currentFile;
   const box = $("todoResults");
@@ -20358,6 +20604,10 @@ async function agentCheckOne(path, content) {
 
 async function runAgent(task, opts) {
   opts = opts || {};
+  if (wsRemote) {
+    addMsg("SYSTEM", SSH_REFUSAL);
+    return;
+  }
   if (agentRunning) {
     addMsg("SYSTEM", "An agent task is already running.");
     return;
@@ -22708,6 +22958,7 @@ async function openTests() {
 }
 
 async function runTests(path, name) {
+  if (sshRefuse()) return;
   $("todoTitle").textContent = "Tests - running…";
   const box = $("todoResults");
   box.innerHTML = '<div class="dim">Running…</div>';
@@ -25854,7 +26105,8 @@ const A11Y_PANELS = [
   "diffPanel", "conflictPanel", "keysPanel",
   "quickPanel", "todoPanel", "snipPanel",
   "previewPanel", "tasksPanel", "supervisionPanel",
-  "pluginPanel", "utilsPanel", "releasePanel"];
+  "pluginPanel", "utilsPanel", "releasePanel",
+  "sshPanel"];
 const A11Y_ROW_CLASSES = [
   "findRow", "todoRow", "taskRow", "snipRow",
   "ctxRow", "ctxTile", "assetCard"];

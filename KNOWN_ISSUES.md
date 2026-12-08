@@ -482,3 +482,26 @@ we know about, stated plainly - most are trade-offs, not surprises.
   phones it may load slowly or be killed by the OS under pressure.
 - Android may throttle long generations when the phone gets hot;
   that is the OS protecting the hardware, not a crash.
+- SSH remote workspaces (v3.51.0): browsing, opening, editing
+  and saving work; run, git, the agent, search and language
+  features are local-only and refuse with a plain message
+  while a remote workspace is open. Saves are direct SFTP
+  writes (upload to a temp name, then rename over the
+  target) with NO locking - if the same file is edited in
+  two places, last writer wins, and the LAN-sync conflict
+  guards do not apply to remote files. On servers that
+  refuse rename-over-existing, the fallback removes the
+  target before renaming, which has one brief non-atomic
+  window. Listings cap at 4,000 entries (dotfiles are not
+  listed). Remote mtimes come from `ls -l` text and are
+  approximations (a HH:MM stamp carries no year) - the
+  watch feed may misjudge a remote file's age. The chunk
+  (mega-file) viewer downloads the remote file into the
+  session cache, one file at a time, capped at 64 MiB.
+  A password-auth master connection persists for up to
+  30 minutes of inactivity (OpenSSH ControlPersist); the
+  password itself is never stored, but the live master
+  socket is a credential equivalent while it lasts -
+  Disconnect ends it immediately. If the app process dies
+  with a session up, the master exits on its own when the
+  persist window lapses.
