@@ -36,11 +36,18 @@ we know about, stated plainly - most are trade-offs, not surprises.
   save and autosave stay fully on, and syntax highlighting
   stays (it only paints the visible range). A file edited past
   the threshold mid-session stops the expensive paths at once.
-  The honest limit that remains: extremely large files are
-  still bounded by WebView memory - the whole document lives
-  in the editor state, so a multi-megabyte file can still be
-  slow to open or be killed on a small phone. Work file-by-file
-  for big artifacts.
+- Mega files (v3.31.0): a file at or over 2,000,000 bytes
+  never loads into the editor at all. It opens in the
+  read-only Mega File Viewer, which pages through the file
+  in 128 KiB chunks served by /api/file/chunk (both
+  servers; byte ranges, UTF-8 boundary-safe, binary files
+  refused honestly). Only the current chunk is in memory;
+  ranges are labelled by byte offset, and find searches
+  the loaded chunk only. The honest limits that remain:
+  editing is still capped - a mega file cannot be edited
+  in the app, only viewed - and a single chunk is bounded
+  at 128 KiB, so a file with enormous single lines pages
+  by bytes, not by lines.
 - Format on save needs black/ruff/prettier installed on the desktop;
   without one, the IDE says so instead of pretending.
 

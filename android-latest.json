@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.30.0.apk",
- "notes": "Android UX pass: the editor reacts to the soft keyboard through visualViewport (cursor / chat composer scrolled back into view, phone bottom scroll margin), short viewports get compact chrome, split panes keep usable minimum sizes, and the banner / status-bar / split-head buttons join the 40px touch pass. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.31.0.apk",
+ "notes": "Mega File Viewer: files at or over 2,000,000 bytes open in a read-only chunked viewer (128 KiB chunks via the new /api/file/chunk endpoint on both servers) instead of loading whole into the editor - Start / Prev / Next / End paging, honest byte ranges, chunk-only find, no save path. Files from 200K to 2M keep Large File Mode. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T04:17:18Z",
- "sha256": "31afe7ac746369470b992edecfb0fce2ed13cd38465d82a9e89e2ed958f32f50",
- "sizeBytes": 20533941,
- "version": "3.30.0",
- "versionCode": 229
+ "publishedAt": "2026-12-08T04:46:38Z",
+ "sha256": "be55f0ea9ccc3d55df9986fa36f7651302380ac63af91c2250b54a1c9725a74a",
+ "sizeBytes": 20538037,
+ "version": "3.31.0",
+ "versionCode": 230
 }

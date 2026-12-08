@@ -365,6 +365,57 @@ try { window.__ghostUxPass = { UX_PHONE_MAX_WIDTH,
 catch (e) {}
 /*@@UXPASS-END@@*/
 
+/*@@MEGAFILE@@*/
+/* v3.31.0 Mega File Viewer.
+   A file at or above MEGA_FILE_THRESHOLD opens in a
+   read-only chunked viewer instead of the editor: the
+   whole document never enters the WebView. The viewer
+   fetches one chunk at a time from /api/file/chunk
+   (both servers), holds ONLY the current chunk, and
+   pages through the file by byte offset. Sizes here
+   are the server's byte totals (chars <= bytes for
+   UTF-8, so for multi-byte text the viewer can engage
+   slightly early - the conservative direction for
+   memory). Files from 200K up to the mega threshold
+   keep the v3.28 Large File Mode editor, unchanged.
+   This block is pure (numbers/strings in, decisions
+   out) so the UI harness can extract and drive it. */
+const MEGA_FILE_THRESHOLD = 2000000;
+const MEGA_CHUNK_SIZE = 131072; // 128 KiB, = server cap
+function isMegaFileSize(n) {
+  return typeof n === "number" && n >= MEGA_FILE_THRESHOLD;
+}
+function megaChunkCount(total) {
+  if (typeof total !== "number" || total <= 0) return 0;
+  return Math.ceil(total / MEGA_CHUNK_SIZE);
+}
+function megaNextOffset(chunk) {
+  if (!chunk) return 0;
+  return chunk.offset + chunk.length;
+}
+function megaPrevOffset(offset) {
+  if (typeof offset !== "number" || offset <= 0) return 0;
+  return Math.max(0, offset - MEGA_CHUNK_SIZE);
+}
+function megaIsLastChunk(chunk) {
+  return !!chunk && !!chunk.eof;
+}
+function megaRangeText(offset, length, total) {
+  if (!length) return "0 bytes of " + total;
+  return "Bytes " + (offset + 1) + "-" + (offset + length) +
+    " of " + total;
+}
+function megaFindInChunk(content, needle) {
+  if (!content || !needle) return -1;
+  return content.indexOf(needle);
+}
+try { window.__ghostMegaFile = { MEGA_FILE_THRESHOLD,
+  MEGA_CHUNK_SIZE, isMegaFileSize, megaChunkCount,
+  megaNextOffset, megaPrevOffset, megaIsLastChunk,
+  megaRangeText, megaFindInChunk }; }
+catch (e) {}
+/*@@MEGAFILE-END@@*/
+
 /* Large-mode indicator + current-doc helpers. These
    live OUTSIDE the pure block above because they touch
    the DOM and the live view. updateLargeChip() is
@@ -902,6 +953,7 @@ function renderTabs() {
 }
 
 function activateTab(path) {
+  if (megaView) closeMegaViewer();
   currentFile = path;
   view.setState(tabStates.get(path));
   /* Cycle 7 I16: a restored cursor position applies
@@ -959,6 +1011,10 @@ async function openFile(path, skipGuard) {
   watchChanged.delete(path);
   if (window.innerWidth <= 900) setDrawer(false);
   if (/\.(db|sqlite3?)$/i.test(path)) { openDbStudio(path); return; }
+  /* v3.31: opening anything dismisses the mega viewer
+     (the mega branch below reopens it when this path
+     itself is a mega file). */
+  if (megaView) closeMegaViewer();
   if (path === currentFile) return;
   if (path === splitFile) {
     if (splitView) splitView.focus();
@@ -969,6 +1025,24 @@ async function openFile(path, skipGuard) {
     activateTab(path);
     lspOpenFile(path, tabStates.get(path).doc.toString());
     maybeDataView(path, null);
+    return;
+  }
+  /* v3.31: a mega file never reaches /api/file - a
+     zero-length chunk read stats it first, and at or
+     over the mega threshold it opens in the read-only
+     chunked viewer instead of the editor. A file that
+     has shrunk back under the threshold stats small
+     here and takes the normal path, so nobody stays
+     trapped in the viewer. */
+  const mst = await megaStat(path);
+  if (mst && isMegaFileSize(mst.total)) {
+    if (!skipGuard && !confirm(path + " is " +
+        (mst.total / 1048576).toFixed(1) +
+        " MB - too large to edit, so it will open in " +
+        "the read-only Mega File Viewer: one section " +
+        "at a time, the whole file is never loaded at " +
+        "once. Open it?")) return;
+    openMegaViewer(path, mst.total);
     return;
   }
   const r = await fetch("/api/file?path=" + encodeURIComponent(path));
@@ -991,6 +1065,118 @@ async function openFile(path, skipGuard) {
   checkDraft(path, d.content);
   checkQuiet();
 }
+
+
+/* ---------------- v3.31 Mega File Viewer ----------------
+   A plain <pre> pane, deliberately NOT a read-only
+   CodeMirror state: with no editor state there is
+   nothing for the diagnostics / LSP / infill / draft /
+   autosave hooks to fire on, no tab state is created,
+   and memory is exactly one chunk of text. Ranges are
+   labelled by byte offset (see megaRangeText) - the
+   viewer does not fake line numbers it would have to
+   read the whole file to know. There is no save path:
+   the pane is textContent in, buttons for paging, and
+   that is all. Closing returns to whatever tab was
+   active before (its editor state was never touched). */
+let megaView = null;
+
+async function megaStat(path) {
+  try {
+    const r = await fetch("/api/file/chunk?path=" +
+      encodeURIComponent(path) + "&offset=0&length=0");
+    const d = await r.json();
+    return d && !d.error && typeof d.total === "number"
+      ? d : null;
+  } catch (e) { return null; }
+}
+
+async function megaLoad(offset, pushHistory) {
+  if (!megaView) return;
+  const path = megaView.path;
+  let d;
+  try {
+    const r = await fetch("/api/file/chunk?path=" +
+      encodeURIComponent(path) + "&offset=" + offset +
+      "&length=" + MEGA_CHUNK_SIZE);
+    d = await r.json();
+  } catch (e) { d = { error: "chunk read failed" }; }
+  if (!megaView || megaView.path !== path) return;
+  if (d.error) { alert(d.error); closeMegaViewer(); return; }
+  if (pushHistory && d.offset !== megaView.offset)
+    megaView.history.push(megaView.offset);
+  megaView.offset = d.offset;
+  megaView.length = d.length;
+  megaView.total = d.total;
+  megaView.eof = !!d.eof;
+  megaView.content = d.content;
+  $("megaOut").textContent = d.content;
+  $("megaOut").scrollTop = 0;
+  $("megaFindState").textContent = "";
+  megaRenderHead();
+}
+
+function megaRenderHead() {
+  if (!megaView) return;
+  $("megaName").textContent = megaView.path;
+  $("megaMeta").textContent =
+    (megaView.total / 1048576).toFixed(2) + " MB total";
+  $("megaRange").textContent = megaRangeText(
+    megaView.offset, megaView.length, megaView.total);
+  $("megaPrev").disabled =
+    megaView.history.length === 0 && megaView.offset === 0;
+  $("megaNext").disabled = !!megaView.eof;
+}
+
+async function openMegaViewer(path, total) {
+  megaView = { path: path, total: total, offset: 0,
+    length: 0, eof: false, history: [], content: "" };
+  $("megaPane").classList.remove("hidden");
+  $("editorRow").classList.add("hidden");
+  await megaLoad(0, false);
+}
+
+function closeMegaViewer() {
+  megaView = null;
+  const pane = $("megaPane");
+  if (pane) pane.classList.add("hidden");
+  const row = $("editorRow");
+  if (row) row.classList.remove("hidden");
+  const out = $("megaOut");
+  if (out) out.textContent = "";
+}
+
+$("megaClose").onclick = () => closeMegaViewer();
+$("megaStart").onclick = () => {
+  if (!megaView) return;
+  megaView.history = [];
+  megaLoad(0, false);
+};
+$("megaEnd").onclick = () => {
+  if (!megaView) return;
+  megaLoad(megaPrevOffset(megaView.total), true);
+};
+$("megaNext").onclick = () => {
+  if (!megaView || megaView.eof) return;
+  megaLoad(megaNextOffset(megaView), true);
+};
+$("megaPrev").onclick = () => {
+  if (!megaView) return;
+  const prev = megaView.history.length
+    ? megaView.history.pop()
+    : megaPrevOffset(megaView.offset);
+  megaLoad(prev, false);
+};
+$("megaFindBtn").onclick = () => {
+  if (!megaView) return;
+  const needle = $("megaFind").value;
+  const at = megaFindInChunk(megaView.content, needle);
+  $("megaFindState").textContent = !needle ? ""
+    : at < 0
+      ? "Not in this chunk (search covers the loaded chunk only)"
+      : "Found at character " + (at + 1) +
+        " of this chunk (chunk-only search)";
+};
 
 
 // Pairing (item 12): every fetch carries this host's
@@ -6021,6 +6207,13 @@ async function openSplit(path) {
   }
   if (splitFile === path) { if (splitView) splitView.focus(); return; }
   syncSplitBack();
+  /* v3.31: a mega file never loads into the split pane
+     either - it routes to the read-only chunked viewer. */
+  const sst = await megaStat(path);
+  if (sst && isMegaFileSize(sst.total)) {
+    openMegaViewer(path, sst.total);
+    return;
+  }
   let docText;
   if (tabStates.has(path)) {
     docText = tabStates.get(path).doc.toString();

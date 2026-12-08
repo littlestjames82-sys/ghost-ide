@@ -2,7 +2,28 @@
 
 GhostIDE desktop and Android ship on one version train. The
 in-app changelog (Settings, then About) carries the full
-197-entry history; this file covers the current run.
+198-entry history; this file covers the current run.
+
+## 3.31.0 — Dec 7, 2026 — Mega File Viewer: read-only chunked viewing
+
+- Files at or over 2,000,000 bytes open in a read-only
+  chunked viewer instead of the editor: one 128 KiB chunk
+  at a time, Start / Prev / Next / End paging, honest
+  byte-range labels, and find that searches the loaded
+  chunk only (and says so). No tab state, no diagnostics,
+  LSP or autocomplete, and no save path - the whole file
+  never enters the WebView.
+- New GET /api/file/chunk on both servers (desktop
+  server.py and Android IdeServer.java, same contract):
+  byte-ranged reads capped at 128 KiB, offsets adjusted
+  back to UTF-8 character boundaries so paging never
+  splits or skips a character, and binary / non-UTF-8
+  content refused honestly instead of served corrupted.
+- Files from 200K to 2M keep Large File Mode editing;
+  smaller files are unchanged. A mega file that shrinks
+  under the threshold on disk opens normally again.
+- No permission changes (still 8). Not published: code
+  push only.
 
 ## 3.30.0 — Dec 7, 2026 — Android UX pass: keyboard, landscape, touch
 

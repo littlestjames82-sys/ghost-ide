@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.30.0"
+APP_VERSION = "3.31.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -1452,6 +1452,78 @@ def safe_path(rel):
     if p != WORKSPACE and WORKSPACE not in p.parents:
         raise ValueError("path escapes workspace")
     return p
+
+
+# ---------------- v3.31: mega-file chunk reads ----------------
+# GET /api/file/chunk serves one bounded slice of a file so
+# the Mega File Viewer never has to pull a multi-megabyte
+# document into the WebView. Offsets and lengths are BYTES
+# (the honest unit at the server boundary); the returned
+# offset is adjusted back to a UTF-8 character boundary so
+# paging never splits or skips a character, and `length`
+# is the number of bytes the returned content encodes to,
+# so next offset = offset + length. A window that cannot
+# be decoded as UTF-8 is a binary file and fails honestly
+# instead of being served with replacement characters.
+FILE_CHUNK_MAX = 131072  # 128 KiB
+
+
+def _is_continuation(byte):
+    return 0x80 <= byte <= 0xBF
+
+
+def read_file_chunk(p, offset, length):
+    """Read one UTF-8 chunk of the file at `p` (a Path).
+
+    Returns {content, offset, length, total, eof} with
+    byte offsets; raises ValueError for binary content."""
+    total = p.stat().st_size
+    length = max(0, min(int(length), FILE_CHUNK_MAX))
+    offset = max(0, min(int(offset), total))
+    with open(p, "rb") as f:
+        if 0 < offset < total:
+            # Back up to a character boundary (at most 3
+            # bytes): a position is a boundary when the
+            # byte AT it is not a UTF-8 continuation byte.
+            f.seek(offset)
+            at = f.read(1)
+            back = 0
+            while at and _is_continuation(at[0]) and back < 3:
+                offset -= 1
+                back += 1
+                f.seek(offset)
+                at = f.read(1)
+        f.seek(offset)
+        raw = f.read(length)
+        # Complete a multi-byte character cut by the end
+        # of the window (at most 3 extra bytes).
+        extra = 0
+        while extra < 3 and offset + len(raw) < total:
+            try:
+                raw.decode("utf-8")
+                break
+            except UnicodeDecodeError as e:
+                if e.start < len(raw) and \
+                        e.reason == "unexpected end of data":
+                    more = f.read(1)
+                    if not more:
+                        break
+                    raw += more
+                    extra += 1
+                else:
+                    raise ValueError(
+                        "binary or non-UTF-8 file - "
+                        "cannot view as text")
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(
+                "binary or non-UTF-8 file - "
+                "cannot view as text")
+    used = len(content.encode("utf-8"))
+    return {"content": content, "offset": offset,
+            "length": used, "total": total,
+            "eof": offset + used >= total}
 
 
 # ---------------- Phase 2: desktop power tools ----------------
@@ -8338,6 +8410,31 @@ class Handler(SimpleHTTPRequestHandler):
                 p = safe_path(rel)
                 return self.send_json(
                     {"path": rel, "content": p.read_text(errors="replace")})
+            if parsed.path == "/api/file/chunk":
+                # v3.31 Mega File Viewer: one bounded,
+                # byte-ranged slice of a file (see
+                # read_file_chunk). Same containment gate
+                # as /api/file (safe_path); the pair gate
+                # wraps do_GET as a whole, as for /api/file.
+                qs = urllib.parse.parse_qs(parsed.query)
+                rel = (qs.get("path") or [""])[0]
+                try:
+                    offset = int((qs.get("offset") or ["0"])[0])
+                    length = int((qs.get("length")
+                                  or [str(FILE_CHUNK_MAX)])[0])
+                except ValueError:
+                    return self.send_json(
+                        {"error": "bad offset/length"}, 400)
+                try:
+                    p = safe_path(rel)
+                    if not p.is_file():
+                        return self.send_json(
+                            {"error": "no such file"}, 404)
+                    chunk = read_file_chunk(p, offset, length)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                chunk["path"] = rel
+                return self.send_json(chunk)
             if parsed.path == "/api/workspace":
                 return self.send_json({
                     "workspace": str(WORKSPACE),

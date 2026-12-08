@@ -116,11 +116,11 @@ ck("M10 server: the supervision route set is the " +
    server.includes('path == "/api/supervision/join"'));
 ck("M10 census: seven new desktop routes move the " +
    "route census 197 -> 204, the Java census " +
-   "unmoved at 138",
+   "unmoved at 138 (205 / 139 since v3.31)",
    (server.match(/parsed\.path ==/g) || []).length
-     === 204 &&
+     === 205 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 138 &&
+     .length === 139 &&
    server.includes('"/api/supervision/status"') &&
    server.includes('"/api/supervision/enable"') &&
    server.includes('"/api/supervision/code"') &&

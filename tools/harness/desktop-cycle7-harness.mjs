@@ -35,7 +35,7 @@ ck("D9 version: all trains agree on the shared version (M1 re-sync)",
    vjson.latest === appVer &&
    vjson.android && vjson.android.version === appVer);
 ck("D9 route census re-derived: 194 (190 + 4 git depth routes) (Mobile Cycle 3 S1: +3 desktop / +2 Java task-record routes) (Mobile Cycle 3 M10: +7 desktop supervision routes)",
-   (py.match(/parsed\.path ==/g) || []).length === 204);
+   (py.match(/parsed\.path ==/g) || []).length === 205);
 ck("D9 server: hunk endpoints and the apply discipline",
    py.includes('"/api/git/hunks"') &&
    py.includes('"/api/git/hunks/apply"') &&
