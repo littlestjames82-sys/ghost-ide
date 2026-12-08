@@ -123,17 +123,17 @@ ck("MODELSWITCH phone: /api/model/switch lists " +
    ideServer.includes('putString("loadMarker",') &&
    !ideServer.includes("models from the app menu"));
 ck("MODELSWITCH versions: manifest + both servers " +
-   "at 3.51.0 / 250, permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.51.0"') &&
-   manifestXml.includes('android:versionCode="250"') &&
+   "at 3.52.0 / 251, permissions still exactly 8",
+   manifestXml.includes('android:versionName="3.52.0"') &&
+   manifestXml.includes('android:versionCode="251"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.51.0"') &&
+   serverPy.includes('APP_VERSION = "3.52.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.51.0";'));
+     'static final String VERSION = "3.52.0";'));
 ck("MODELSWITCH census: no new routes on either " +
    "server (206 desktop / 142 Java)",
-   (serverPy.match(/parsed\.path ==/g) || []).length === 209 &&
-   (ideServer.match(/path\.equals\("\/api/g) || []).length === 159);
+   (serverPy.match(/parsed\.path ==/g) || []).length === 213 &&
+   (ideServer.match(/path\.equals\("\/api/g) || []).length === 162);
 
 /* ---------- live drive ---------- */
 const blk = src.slice(blkStart, blkEnd);

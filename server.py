@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.51.0"
+APP_VERSION = "3.52.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -200,6 +200,9 @@ def _list_agent_runs():
                 "endedAt": rec.get("endedAt") or "",
                 "files": len(rec.get("filesChanged") or []),
                 "checkpoint": rec.get("checkpoint"),
+                "treeCheckpoint": rec.get("treeCheckpoint"),
+                "treeCheckpointSkipped":
+                    rec.get("treeCheckpointSkipped"),
                 "planPath": rec.get("planPath"),
             })
     out.sort(key=lambda r: r["endedAt"] or r["startedAt"],
@@ -1530,6 +1533,332 @@ def safe_path(rel):
     if p != WORKSPACE and WORKSPACE not in p.parents:
         raise ValueError("path escapes workspace")
     return p
+
+
+# ---------------- v3.52: agent tree checkpoints ----------------
+# Before every agent run (and plan run) the client asks
+# the server to snapshot the WHOLE workspace tree into
+# the app-data area (DATA_DIR/checkpoints/<ws-key>/),
+# outside the workspace itself: the store never appears
+# in the file tree, the LAN-sync file set, or a project
+# backup. A checkpoint is a manifest (path, size,
+# SHA-256 per file) plus a byte copy of every file.
+# Restore follows the release wizard's transactional
+# discipline: the stored bytes are hash-verified first,
+# a "pre-restore" safety checkpoint of the current tree
+# is taken, and only then is the tree rewritten; a
+# failure mid-apply rolls back from that safety
+# checkpoint, so a restore is all-or-nothing and is
+# itself undoable. Retention keeps the newest
+# TREE_CKPT_KEEP checkpoints plus everything from the
+# last TREE_CKPT_KEEP_HOURS hours, whichever is more
+# generous. Exclusions (the snapshot is of the working
+# tree, not the machinery around it): .git internals,
+# the app's own in-workspace state (.ghostide,
+# .ghostide-history) and the established junk dirs.
+# Symlinks are never followed. A tree whose snapshot
+# would exceed TREE_CKPT_CAP_BYTES is skipped, never
+# half-taken: the run proceeds and the skip is recorded
+# on the run record. The routes are deliberately absent
+# from SSH_ALLOWED_GET/POST, so they refuse while an
+# SSH remote workspace is active (checkpoints are
+# local-workspace only), and they follow the /api/file
+# precedent of not being trust-exec gated (they move
+# file bytes; they execute nothing).
+TREE_CKPT_CAP_BYTES = 200 * 1024 * 1024
+TREE_CKPT_KEEP = 10
+TREE_CKPT_KEEP_HOURS = 48
+TREE_CKPT_SKIP_DIRS = frozenset({
+    ".git", "node_modules", ".ghostide",
+    ".ghostide-history", "__pycache__",
+    ".venv", "venv", "dist", "build"})
+TREE_CKPT_ID_RE = _agent_run_re.compile(
+    r"^tckpt-\d{8}-\d{6}-[0-9a-f]{6}$")
+
+
+def _tree_ckpt_wskey():
+    return _hashlib.sha256(
+        str(WORKSPACE).encode("utf-8")).hexdigest()[:16]
+
+
+def _tree_ckpt_root():
+    return DATA_DIR / "checkpoints" / _tree_ckpt_wskey()
+
+
+def _tree_ckpt_walk():
+    """(rel_posix, path, size) for every snapshot-able
+    file in the workspace, sorted by relative path."""
+    out = []
+    for p in sorted(WORKSPACE.rglob("*")):
+        rel = p.relative_to(WORKSPACE)
+        if any(part in TREE_CKPT_SKIP_DIRS
+               for part in rel.parts):
+            continue
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            out.append((rel.as_posix(), p,
+                        p.stat().st_size))
+        except OSError:
+            continue
+    return out
+
+
+def _tree_ckpt_manifest(d):
+    try:
+        return json.loads(
+            (d / "manifest.json").read_text())
+    except Exception:
+        return None
+
+
+def _tree_ckpt_summary(m):
+    return {"id": m.get("id"), "runId": m.get("runId"),
+            "task": m.get("task") or "",
+            "label": m.get("label") or "",
+            "createdAt": m.get("createdAt") or "",
+            "files": m.get("fileCount") or 0,
+            "bytes": m.get("totalBytes") or 0,
+            "workspace": m.get("workspace") or ""}
+
+
+def _tree_ckpt_list():
+    root = _tree_ckpt_root()
+    out = []
+    if root.is_dir():
+        for d in root.iterdir():
+            if not d.is_dir():
+                continue
+            m = _tree_ckpt_manifest(d)
+            if m and m.get("kind") == \
+                    "ghostide-tree-checkpoint":
+                out.append(_tree_ckpt_summary(m))
+    out.sort(key=lambda s: s["createdAt"], reverse=True)
+    return out
+
+
+def _tree_ckpt_prune():
+    root = _tree_ckpt_root()
+    if not root.is_dir():
+        return
+    entries = []
+    for d in root.iterdir():
+        if not d.is_dir():
+            continue
+        m = _tree_ckpt_manifest(d)
+        if m:
+            entries.append(
+                (float(m.get("createdTs") or 0), d))
+    entries.sort(key=lambda e: e[0], reverse=True)
+    cutoff = time.time() - TREE_CKPT_KEEP_HOURS * 3600
+    for i, (ts, d) in enumerate(entries):
+        if i < TREE_CKPT_KEEP or ts >= cutoff:
+            continue
+        _shutil.rmtree(d, ignore_errors=True)
+
+
+def _tree_ckpt_create(run_id, task, label):
+    """Snapshot the tree. Returns (summary, None) on
+    success or (None, skip) when the tree is over the
+    cap; raises on real IO errors. The snapshot is
+    built in a temp dir and renamed into place only
+    when complete, so a failed or oversize attempt
+    leaves no partial checkpoint behind."""
+    files = _tree_ckpt_walk()
+    total = sum(sz for _, _, sz in files)
+    if total > TREE_CKPT_CAP_BYTES:
+        return None, {"skipped": "too-large",
+                      "totalBytes": total,
+                      "capBytes": TREE_CKPT_CAP_BYTES}
+    root = _tree_ckpt_root()
+    root.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    stamp = time.strftime("%Y%m%d-%H%M%S",
+                          time.localtime(now))
+    ckid = "tckpt-" + stamp + "-" + _secrets.token_hex(3)
+    tmp = root / (".tmp-" + ckid)
+    dest = root / ckid
+    try:
+        (tmp / "files").mkdir(parents=True)
+        manifest_files = []
+        copied = 0
+        for rel, p, sz in files:
+            raw = p.read_bytes()
+            copied += len(raw)
+            if copied > TREE_CKPT_CAP_BYTES:
+                _shutil.rmtree(tmp, ignore_errors=True)
+                return None, {
+                    "skipped": "too-large",
+                    "totalBytes": copied,
+                    "capBytes": TREE_CKPT_CAP_BYTES}
+            tgt = tmp / "files" / rel
+            tgt.parent.mkdir(parents=True, exist_ok=True)
+            tgt.write_bytes(raw)
+            manifest_files.append({
+                "path": rel, "size": len(raw),
+                "sha256": _hashlib.sha256(
+                    raw).hexdigest()})
+        manifest = {
+            "kind": "ghostide-tree-checkpoint",
+            "version": 1, "id": ckid,
+            "runId": run_id or "",
+            "task": (task or "")[:500],
+            "label": label or "",
+            "createdAt": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+            "createdTs": now,
+            "workspace": str(WORKSPACE),
+            "fileCount": len(manifest_files),
+            "totalBytes": copied,
+            "files": manifest_files}
+        (tmp / "manifest.json").write_text(
+            json.dumps(manifest, indent=1))
+        os.replace(tmp, dest)
+    except Exception:
+        _shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    _tree_ckpt_prune()
+    return _tree_ckpt_summary(manifest), None
+
+
+def _tree_ckpt_load(ckid):
+    if not TREE_CKPT_ID_RE.match(ckid or ""):
+        raise ValueError("bad checkpoint id")
+    d = _tree_ckpt_root() / ckid
+    m = _tree_ckpt_manifest(d)
+    if not m or m.get("kind") != \
+            "ghostide-tree-checkpoint":
+        raise ValueError("no such checkpoint")
+    return d, m
+
+
+def _tree_ckpt_diff(m):
+    """Compare the manifest against the live tree:
+    changed (present, bytes differ), created (in the
+    tree, not in the manifest), deleted (in the
+    manifest, gone from the tree)."""
+    current = {}
+    for rel, p, sz in _tree_ckpt_walk():
+        current[rel] = p
+    changed, created, deleted = [], [], []
+    seen = set()
+    for f in m.get("files") or []:
+        rel = f["path"]
+        seen.add(rel)
+        p = current.get(rel)
+        if p is None:
+            deleted.append(rel)
+            continue
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            deleted.append(rel)
+            continue
+        if len(raw) != f["size"] or \
+                _hashlib.sha256(raw).hexdigest() != \
+                f["sha256"]:
+            changed.append(rel)
+    for rel in current:
+        if rel not in seen:
+            created.append(rel)
+    return {"changed": sorted(changed),
+            "created": sorted(created),
+            "deleted": sorted(deleted)}
+
+
+def _tree_ckpt_apply(d, m):
+    """Rewrite the workspace tree to the manifest's
+    state. Assumes the caller has already verified the
+    stored bytes and taken any safety checkpoint."""
+    stored = d / "files"
+    diff = _tree_ckpt_diff(m)
+    for f in m.get("files") or []:
+        rel = f["path"]
+        raw = (stored / rel).read_bytes()
+        tgt = safe_path(rel)
+        tgt.parent.mkdir(parents=True, exist_ok=True)
+        tmp = tgt.parent / ("." + tgt.name + ".tckpt-tmp")
+        tmp.write_bytes(raw)
+        os.replace(tmp, tgt)
+    for rel in diff["created"]:
+        try:
+            safe_path(rel).unlink()
+        except OSError:
+            pass
+    # Prune directories left empty by the deletions,
+    # deepest first - never the workspace root and
+    # never a directory the manifest still uses.
+    keep_dirs = set()
+    for f in m.get("files") or []:
+        parts = f["path"].split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            keep_dirs.add("/".join(parts[:i]))
+    cand = set()
+    for rel in diff["created"]:
+        parts = rel.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            cand.add("/".join(parts[:i]))
+    for rel in sorted(cand, key=len, reverse=True):
+        if rel in keep_dirs:
+            continue
+        try:
+            (WORKSPACE / rel).rmdir()
+        except OSError:
+            pass
+    return {"reverted": len(diff["changed"]),
+            "deleted": len(diff["created"]),
+            "broughtBack": len(diff["deleted"])}
+
+
+def _tree_ckpt_restore(ckid):
+    d, m = _tree_ckpt_load(ckid)
+    # Integrity gate: every stored byte must match the
+    # manifest before the tree is touched at all.
+    for f in m.get("files") or []:
+        sp = d / "files" / f["path"]
+        try:
+            raw = sp.read_bytes()
+        except OSError:
+            raise ValueError(
+                "checkpoint is damaged (missing %s); "
+                "nothing was restored" % f["path"])
+        if len(raw) != f["size"] or \
+                _hashlib.sha256(raw).hexdigest() != \
+                f["sha256"]:
+            raise ValueError(
+                "checkpoint is damaged (hash mismatch "
+                "on %s); nothing was restored"
+                % f["path"])
+    safety, skip = _tree_ckpt_create(
+        "restore", "pre-restore safety checkpoint",
+        "pre-restore")
+    if safety is None:
+        raise ValueError(
+            "restore refused: the safety checkpoint "
+            "of the current state could not be taken "
+            "(%s)" % (skip or {}).get(
+                "skipped", "error"))
+    try:
+        result = _tree_ckpt_apply(d, m)
+    except Exception as e:
+        # Roll back from the safety checkpoint so a
+        # failed restore never leaves a half-state.
+        try:
+            sd, sm = _tree_ckpt_load(safety["id"])
+            _tree_ckpt_apply(sd, sm)
+        except Exception:
+            raise ValueError(
+                "restore failed (%s) and the rollback "
+                "also failed; the pre-restore "
+                "checkpoint %s holds the prior state"
+                % (e, safety["id"]))
+        raise ValueError(
+            "restore failed (%s); the tree was "
+            "rolled back from the pre-restore "
+            "checkpoint" % e)
+    result["checkpoint"] = ckid
+    result["safetyCheckpoint"] = safety["id"]
+    return result
 
 
 # ---------------- v3.31: mega-file chunk reads ----------------
@@ -9738,6 +10067,35 @@ class Handler(SimpleHTTPRequestHandler):
                         {"record": json.loads(p.read_text())})
                 return self.send_json(
                     {"runs": _list_agent_runs()})
+            if parsed.path == "/api/checkpoints":
+                # v3.52: whole-tree agent checkpoints,
+                # stored in the app-data area (see the
+                # TREE_CKPT section). Listing them moves
+                # no workspace bytes.
+                return self.send_json(
+                    {"checkpoints": _tree_ckpt_list(),
+                     "workspace": str(WORKSPACE)})
+            if parsed.path == "/api/checkpoints/diff":
+                # v3.52: what a restore of this
+                # checkpoint would do, counted before
+                # anything is touched.
+                qs = urllib.parse.parse_qs(parsed.query)
+                cid = (qs.get("id") or [""])[0]
+                try:
+                    _d, _m = _tree_ckpt_load(cid)
+                except ValueError as e:
+                    return self.send_json(
+                        {"error": str(e)}, status=404)
+                _diff = _tree_ckpt_diff(_m)
+                return self.send_json({
+                    "id": cid,
+                    "changed": _diff["changed"],
+                    "created": _diff["created"],
+                    "deleted": _diff["deleted"],
+                    "counts": {
+                        "changed": len(_diff["changed"]),
+                        "created": len(_diff["created"]),
+                        "deleted": len(_diff["deleted"])}})
             if parsed.path == "/api/tasks":
                 # S1: list task record summaries, or fetch
                 # one with ?id=<task id>. Records are data;
@@ -10448,6 +10806,41 @@ class Handler(SimpleHTTPRequestHandler):
                 data = self.read_json()
                 path = _save_agent_run(data, raw_len)
                 return self.send_json({"ok": True, "path": path})
+            if parsed.path == "/api/checkpoints":
+                # v3.52: take a whole-tree checkpoint.
+                # An oversize tree is a 200 with the
+                # skip recorded, never an error: a
+                # checkpoint must never block a run.
+                data = self.read_json()
+                try:
+                    summary, skip = _tree_ckpt_create(
+                        str(data.get("runId") or ""),
+                        str(data.get("task") or ""),
+                        str(data.get("label") or ""))
+                except Exception as e:
+                    return self.send_json(
+                        {"ok": False, "error": str(e)},
+                        status=400)
+                if summary is None:
+                    return self.send_json({
+                        "ok": False,
+                        "skipped": skip["skipped"],
+                        "totalBytes": skip["totalBytes"],
+                        "capBytes": skip["capBytes"]})
+                return self.send_json(
+                    {"ok": True, "checkpoint": summary})
+            if parsed.path == "/api/checkpoints/restore":
+                # v3.52: all-or-nothing restore (see
+                # _tree_ckpt_restore).
+                data = self.read_json()
+                try:
+                    result = _tree_ckpt_restore(
+                        str(data.get("id") or ""))
+                except ValueError as e:
+                    return self.send_json(
+                        {"error": str(e)}, status=400)
+                return self.send_json(
+                    {"ok": True, "result": result})
             if parsed.path == "/api/tasks" \
                     or parsed.path == "/api/tasks/update":
                 # S1: create (or, on /update, replace) one

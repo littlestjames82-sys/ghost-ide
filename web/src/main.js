@@ -13537,6 +13537,7 @@ const I18N = {
   toolStats: { en: "Project stats", es: "Estadísticas del proyecto" },
   toolSlice: { en: "Save slice as file", es: "Guardar recorte como archivo" },
   toolHistory: { en: "Local history", es: "Historial local" },
+  toolTreeCkpts: { en: "🌳 Tree checkpoints", es: "🌳 Puntos de control del árbol" },
   toolRepoMap: { en: "Repo map", es: "Mapa del repositorio" },
   toolTests: { en: "Test runner", es: "Ejecutar pruebas" },
   toolDebug: { en: "Debug this file", es: "Depurar este archivo" },
@@ -17172,6 +17173,7 @@ const COMMANDS = [
   { title: "Dependency health", run: () => $("toolDepHealth").click() },
   { title: "Release wizard", run: () => $("toolRelease").click() },
   { title: "Ship check", run: () => $("toolShipCheck").click() },
+  { title: "Tree checkpoints", run: () => $("toolTreeCkpts").click() },
   { title: "Dev utilities", run: () => $("toolUtils").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
   { title: "Context lab", run: () => $("toolContext").click() },
@@ -17716,6 +17718,10 @@ function fmtSnapTs(ts) {
     m[4] + ":" + m[5] + ":" + m[6];
 }
 
+$("toolTreeCkpts").onclick = () => {
+  hideTools();
+  openTreeCheckpointsPanel();
+};
 $("toolHistory").onclick = async () => {
   hideTools();
   if (!currentFile) { alert("Open a file first."); return; }
@@ -18630,6 +18636,9 @@ function buildRunRecord(f) {
     summary: cap(f.summary, 500),
     steps, approvals, filesChanged,
     checkpoint: f.checkpoint || null,
+    treeCheckpoint: f.treeCheckpoint || null,
+    treeCheckpointSkipped:
+      f.treeCheckpointSkipped || null,
     skipped: (Array.isArray(f.skipped) ? f.skipped : [])
       .slice(0, 100).map((p) => cap(p, 300)),
   };
@@ -18640,6 +18649,168 @@ window.__ghostRunReview = { agentRunStamp, makeAgentRunId,
   planBodyFromFile, splitRunOriginals, runChangeKind,
   parseUnifiedDiff, reverseUnifiedHunk, buildRunRecord,
   RUN_CKPT_MAX_CHARS };
+
+/* ---------------- v3.52: agent tree checkpoints ----
+   Whole-workspace snapshots the server keeps in the
+   app-data area (never inside the workspace): taken
+   automatically before every agent and plan run, and
+   restored from the Tree checkpoints list in Tools or
+   from the run's record in the Checkpoints panel.
+   Unlike the D2 run checkpoints (pre-run content of
+   the files one run touched), a tree checkpoint is
+   the entire tree, so a restore also removes files
+   the run created and brings back files it deleted.
+   The pure helpers shape the confirm copy and the
+   run-record fields; the fetch glue lives by the run
+   functions and the panel code. */
+/*@@TREECHKPT@@*/
+const TREE_CKPT_CAP_BYTES = 200 * 1024 * 1024;
+const TREE_CKPT_KEEP = 10;
+const TREE_CKPT_KEEP_HOURS = 48;
+function treeChkptConfirmText(diff) {
+  const c = (diff && diff.counts) ||
+    { changed: 0, created: 0, deleted: 0 };
+  let s = "Restore will revert " + c.changed +
+    " changed file(s) and delete " + c.created +
+    " file(s) created after this checkpoint";
+  if (c.deleted)
+    s += ", and bring back " + c.deleted +
+      " deleted file(s)";
+  s += ". A safety checkpoint of the current state " +
+    "is taken first, so this restore can itself " +
+    "be undone.";
+  return s;
+}
+function treeChkptSkippedNote(result) {
+  if (!result || result.skipped !== "too-large")
+    return "";
+  return "checkpoint skipped: workspace too large (" +
+    Math.round((result.totalBytes || 0) / 1048576) +
+    " MB, over the " +
+    Math.round(TREE_CKPT_CAP_BYTES / 1048576) +
+    " MB checkpoint cap)";
+}
+function treeChkptEntryLine(ck) {
+  return "🌳 " + (ck.createdAt || "") + " - " +
+    (ck.label === "pre-restore"
+      ? "pre-restore safety checkpoint"
+      : (ck.task || "agent task")) +
+    " (" + (ck.files || 0) + " file(s), " +
+    Math.max(1, Math.round((ck.bytes || 0) / 1024)) +
+    " KB)";
+}
+/*@@TREECHKPT-END@@*/
+window.__ghostTreeChkpt = { TREE_CKPT_CAP_BYTES,
+  TREE_CKPT_KEEP, TREE_CKPT_KEEP_HOURS,
+  treeChkptConfirmText, treeChkptSkippedNote,
+  treeChkptEntryLine };
+
+async function takeTreeCheckpoint(runId, task) {
+  /* v3.52: ask the server to snapshot the whole tree
+     before a run starts. NEVER throws and NEVER
+     blocks the run: any failure simply means this
+     run has no tree checkpoint. Returns {id},
+     {skipped, totalBytes, capBytes}, or null. */
+  try {
+    const d = await postJson("/api/checkpoints",
+      { runId: runId || "", task: task || "",
+        label: "" });
+    if (d && d.ok && d.checkpoint)
+      return { id: d.checkpoint.id };
+    if (d && d.skipped)
+      return { skipped: d.skipped,
+        totalBytes: d.totalBytes,
+        capBytes: d.capBytes };
+  } catch (e) { /* no checkpoint; the run proceeds */ }
+  return null;
+}
+
+async function restoreTreeCheckpointById(id) {
+  /* v3.52: the one restore path, shared by the Tree
+     checkpoints list and the run records. The server
+     counts the damage first; the confirm states it
+     plainly (reverts + deletions) before anything is
+     touched, and the server takes a pre-restore
+     safety checkpoint before applying. */
+  let diff = null;
+  try {
+    const r = await fetch("/api/checkpoints/diff?id=" +
+      encodeURIComponent(id));
+    diff = await r.json();
+  } catch (e) { /* reported below */ }
+  if (!diff || diff.error) {
+    addMsg("SYSTEM", "🌳 Tree checkpoint unavailable: " +
+      ((diff && diff.error) || "no answer from the " +
+        "server") + ".");
+    return;
+  }
+  if (!confirm(treeChkptConfirmText(diff))) return;
+  let d = null;
+  try {
+    d = await postJson("/api/checkpoints/restore",
+      { id });
+  } catch (e) { /* reported below */ }
+  if (!d || d.error || !d.ok) {
+    addMsg("SYSTEM", "🌳 Restore failed: " +
+      ((d && d.error) || "no answer from the server") +
+      ".");
+    return;
+  }
+  loadFiles();
+  if (currentFile) await reloadCurrentFromDisk();
+  addMsg("SYSTEM", "🌳 Tree checkpoint restored: " +
+    d.result.reverted + " file(s) reverted, " +
+    d.result.deleted + " created file(s) deleted, " +
+    d.result.broughtBack + " deleted file(s) brought " +
+    "back. The state from before this restore is " +
+    "kept as a pre-restore checkpoint.");
+}
+
+async function openTreeCheckpointsPanel() {
+  hideTools();
+  $("todoTitle").textContent = "🌳 Tree checkpoints";
+  const box = $("todoResults");
+  while (box.firstChild) box.removeChild(box.firstChild);
+  const head = document.createElement("div");
+  head.className = "dim";
+  head.textContent = "Whole-workspace snapshots " +
+    "taken automatically before each agent or plan " +
+    "run and kept outside the workspace (newest " +
+    TREE_CKPT_KEEP + ", plus the last " +
+    TREE_CKPT_KEEP_HOURS + " hours). Restoring one " +
+    "reverts changed files, deletes files created " +
+    "since, and brings back deleted files.";
+  box.appendChild(head);
+  let d = null;
+  try {
+    const r = await fetch("/api/checkpoints");
+    d = await r.json();
+  } catch (e) { /* reported below */ }
+  const list = (d && d.checkpoints) || [];
+  if (!list.length) {
+    const el = document.createElement("div");
+    el.className = "dim";
+    el.textContent = "No tree checkpoints yet. One " +
+      "is taken automatically before the next agent " +
+      "or plan run.";
+    box.appendChild(el);
+  }
+  for (const ck of list) {
+    const row = document.createElement("div");
+    row.className = "findRow";
+    row.textContent = treeChkptEntryLine(ck);
+    box.appendChild(row);
+    const rrow = document.createElement("div");
+    rrow.className = "findRow";
+    rrow.textContent = "   ↩ Restore this checkpoint";
+    rrow.onclick = async () => {
+      $("todoPanel").classList.add("hidden");
+      await restoreTreeCheckpointById(ck.id);
+    };
+    box.appendChild(rrow);
+  }
+  $("todoPanel").classList.remove("hidden");
+}
 
 /* ---------------- Mobile Cycle 3, S1: portable task
    records (the ghostide.task format) ----------------
@@ -20639,6 +20810,17 @@ async function runAgent(task, opts) {
   const runId = makeAgentRunId(new Date(),
     Math.random().toString(36).slice(2, 6));
   const runStartedAt = new Date().toISOString();
+  /* v3.52: whole-tree checkpoint before the run
+     starts (server-side, outside the workspace).
+     Best-effort by design: a failure or an oversize
+     skip never blocks the run - the skip is noted
+     here and recorded on the run record. */
+  const treeCkpt = await takeTreeCheckpoint(runId,
+    task);
+  if (treeCkpt && treeCkpt.skipped)
+    addMsg("SYSTEM", "🌳 " +
+      treeChkptSkippedNote(treeCkpt) +
+      " - this run has no tree checkpoint.");
   const runOriginals = {};
   const runSkipped = [];
   const runApprovals = [];
@@ -21850,6 +22032,10 @@ async function runAgent(task, opts) {
     approvals: runApprovals,
     filesChanged: runFilesChanged,
     checkpoint: runCkptPath || null,
+    treeCheckpoint: treeCkpt && treeCkpt.id
+      ? treeCkpt.id : null,
+    treeCheckpointSkipped: treeCkpt && treeCkpt.skipped
+      ? treeCkpt.skipped : null,
     skipped: runSkipped,
     /* M2: a supervised run finishes the record it
        started, under its own id, createdAt and cap,
@@ -21968,6 +22154,14 @@ async function runPlan(task) {
   const planRunId = makeAgentRunId(new Date(),
     Math.random().toString(36).slice(2, 6));
   const planStartedAt = new Date().toISOString();
+  /* v3.52: plan runs take a tree checkpoint too -
+     same best-effort rule as agent runs. */
+  const planTreeCkpt = await takeTreeCheckpoint(
+    planRunId, task);
+  if (planTreeCkpt && planTreeCkpt.skipped)
+    addMsg("SYSTEM", "🌳 " +
+      treeChkptSkippedNote(planTreeCkpt) +
+      " - this run has no tree checkpoint.");
   let planPath = "";
   let todos = [];
   addMsg("YOU", "📝 Plan: " + task);
@@ -22206,6 +22400,11 @@ async function runPlan(task) {
     outcome, summary: summary || "",
     steps: trail.filter((t) => t.step > 0),
     approvals: [], filesChanged: [], checkpoint: null,
+    treeCheckpoint: planTreeCkpt && planTreeCkpt.id
+      ? planTreeCkpt.id : null,
+    treeCheckpointSkipped: planTreeCkpt &&
+      planTreeCkpt.skipped
+      ? planTreeCkpt.skipped : null,
     skipped: [] });
   agentPillHide();
   notifyRunDone("plan", task,
@@ -22853,6 +23052,27 @@ function openCheckpointsPanel() {
           (run.outcome || "?") + ", " + run.files +
           " file(s))";
         runsBox.appendChild(row);
+        /* v3.52: the run's whole-tree checkpoint can
+           be restored straight from its record. */
+        if (run.treeCheckpoint) {
+          const trow = document.createElement("div");
+          trow.className = "findRow";
+          trow.textContent = "   🌳 Restore the tree " +
+            "checkpoint taken before this run";
+          trow.onclick = async () => {
+            $("todoPanel").classList.add("hidden");
+            await restoreTreeCheckpointById(
+              run.treeCheckpoint);
+          };
+          runsBox.appendChild(trow);
+        } else if (run.treeCheckpointSkipped) {
+          const srow = document.createElement("div");
+          srow.className = "dim";
+          srow.textContent = "   🌳 " +
+            treeChkptSkippedNote(
+              { skipped: run.treeCheckpointSkipped });
+          runsBox.appendChild(srow);
+        }
       }
     }).catch(() => {
       runsBox.textContent = "";

@@ -186,6 +186,43 @@ we know about, stated plainly - most are trade-offs, not surprises.
   IDE's *data* as gated, not its existence; trusted
   networks only, and LAN serving is off by default.
 
+## Agent checkpoints (v3.52.0)
+- Before every agent run and plan run the server snapshots the
+  whole workspace tree into the app-data area
+  (checkpoints/<workspace-key>/ beside the app's other data,
+  never inside the workspace, so the store never appears in
+  the file tree, the LAN-sync file set, or a project backup).
+  A checkpoint is a manifest (path, size, SHA-256 per file)
+  plus a byte copy of every file. Restoring one - from
+  Tools -> Tree checkpoints, or from the run's record in the
+  Checkpoints panel - reverts changed files, DELETES files
+  created after the checkpoint, and brings back deleted
+  files; the confirm states the counts before anything is
+  touched, the stored bytes are hash-verified first, and a
+  "pre-restore" safety checkpoint of the current state is
+  taken before the apply, so a restore is itself undoable
+  (a failed apply rolls back from it).
+- Exclusions: .git internals (the working tree is
+  snapshotted, not the repository), the app's own
+  in-workspace state (.ghostide, .ghostide-history), and
+  the junk dirs (node_modules, __pycache__, .venv, venv,
+  dist, build). Symlinks are never followed. Binary and
+  large files are included like any other.
+- Limits, honestly: retention keeps the newest 10
+  checkpoints plus everything from the last 48 hours,
+  whichever is more generous, and older ones are pruned
+  automatically. A workspace whose snapshot would exceed
+  200 MB is skipped - the run proceeds, the chat shows
+  "checkpoint skipped: workspace too large", and the skip
+  is recorded on the run record. A checkpoint is taken
+  when the run STARTS; edits you make by hand while a
+  run is in flight are part of the tree a later restore
+  would revert, so restoring is a deliberate act, not a
+  per-run undo (the D2 per-file run checkpoints remain
+  the fine-grained undo). Checkpoints are local-workspace
+  only: the routes refuse while an SSH remote workspace
+  is open, where agent runs already refuse.
+
 ## Vision (v3.48.0)
 - Desktop vision is real; phone vision is not in this build,
   and the app says so instead of pretending. The desktop
