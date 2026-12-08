@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.36.0.apk",
- "notes": "JavaScript now runs on the phone: .js/.mjs files run on the bundled QuickJS-NG engine in a separate process (no IDE bridge, no network in the engine), ES modules included; the run pane names the engine that ran. Desktop still runs node. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.37.0.apk",
+ "notes": "Home-screen shortcuts + widget: long-press the icon for New file plus up to 4 recent projects, and a widget showing your most recent project, when it was last opened, and the on-device model status. A project shortcut opens the app straight into that workspace; one that no longer opens lands on the usual home with a note. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T06:35:46Z",
- "sha256": "865c5a9667726bdad869ed189be1fddbb385e2a1d7f1e49fe497496d176864cc",
- "sizeBytes": 21170242,
- "version": "3.36.0",
- "versionCode": 235
+ "publishedAt": "2026-12-08T06:52:15Z",
+ "sha256": "7fee3eceebbeada08dafde55179ba3e194db780e5f2f49db792bfd6fceffd723",
+ "sizeBytes": 21178722,
+ "version": "3.37.0",
+ "versionCode": 236
 }

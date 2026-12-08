@@ -161,6 +161,25 @@ we know about, stated plainly - most are trade-offs, not surprises.
   has no network APIs at all. Scripts get the os
   module's file access as the app user - the same
   exposure the Python run has always had.
+- Home-screen shortcuts + widget (v3.37.0): long-press
+  the launcher icon for a static New file shortcut plus
+  up to four dynamic shortcuts for the most recent
+  projects (published from the web layer's own
+  recent-workspaces list; dynamic shortcuts need
+  Android 8.0 / API 25+, so they never appear on the
+  oldest supported phones). The widget shows the most
+  recent project, when it was last opened, and the
+  on-device model status from the model store's own
+  records. Real limits: the phone's own workspace is
+  fixed, so a shortcut naming a workspace the on-device
+  server cannot switch to (for example one remembered
+  from a paired desktop session) opens the usual home
+  with a note in the chat and is taken off the shortcut
+  list; the widget's project line is only as fresh as
+  the last time the app reported its state (it refreshes
+  on boot, on every workspace switch and on the widget
+  framework's 30-minute period - there is no background
+  service watching for changes).
 - arm64-v8a only. Older 32-bit phones cannot load the engine.
 - The 3B model wants a phone with ~6 GB RAM or more; on smaller
   phones it may load slowly or be killed by the OS under pressure.
