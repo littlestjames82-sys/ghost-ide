@@ -12,6 +12,14 @@ import { python } from "@codemirror/lang-python";
 import { html } from "@codemirror/lang-html";
 import { css } from "@codemirror/lang-css";
 import { json } from "@codemirror/lang-json";
+/* v3.53.0: the raw Lezer parsers behind the boot
+   language packs, imported directly so structural
+   (AST) search can parse patterns and project files
+   with the exact grammars the editor highlights
+   with. Same modules the packs already bundle - no
+   new weight, just a second handle on them. */
+import { parser as lezerJsParser } from "@lezer/javascript";
+import { parser as lezerPythonParser } from "@lezer/python";
 /* v3.34.0: lang-markdown / lang-sql / lang-rust /
    lang-go are NOT imported here - they load on demand
    as split chunks via the LAZYLANG block (below,
@@ -9633,10 +9641,631 @@ window.__ghostShortcuts = {
 };
 /*@@LAUNCHER-END@@*/
 
+/*@@ASTSEARCH@@*/
+/* v3.53.0 Structural (AST) search. The ast-grep
+   mental model, honestly scoped to the parsers this
+   app actually ships.
+
+   Audit (evidence): the editor parses with Lezer.
+   Boot packs carry @lezer/javascript 1.5.6 (dialects
+   via parser.configure: "jsx" for .js/.jsx - the same
+   choice langFor makes - and "ts" for .ts/.tsx, again
+   mirroring langFor) and @lezer/python 1.1.19. The
+   lazy chunks (Markdown/SQL/Rust/Go) are highlighting
+   grammars whose node vocabularies were not audited
+   for matching, so they are NOT offered: a language
+   without an audited parser reports "structural
+   search not available for X yet" and is never
+   silently served by the text search. The desktop
+   Python ast module was the other candidate, but the
+   phone server is Java with no AST endpoint - the
+   client-side Lezer grammars are the editor's own,
+   on both platforms, with zero new server routes.
+
+   The pattern is a code snippet with metavariables:
+   $NAME matches any single node, $$$ (or $$$NAME)
+   matches any sequence of sibling nodes. The pattern
+   is parsed with the SAME grammar as the target
+   language and matched against the target's parse
+   tree, so formatting never matters and text inside
+   comments and strings can never match (both are
+   leaf nodes - they contain no subtree to match).
+   Python identifiers cannot contain $, so Python
+   patterns are rewritten first ($NAME ->
+   __ghostMeta_NAME, $$$ -> __ghostMetaSeq) and then
+   parsed by the real Python grammar; the rewrite is
+   mechanical and total, and a pattern that still
+   does not parse is an honest error, never an empty
+   result set.
+
+   Matching rules (all pinned by the harness):
+   - Node names must be equal; a node with children
+     matches only when its significant children match
+     exactly, in order, with $$$ consuming any run.
+   - Significant children exclude the structural
+     punctuation the parent node already implies
+     ( ; , ( ) { } [ ] ) and comment nodes. Keywords
+     and operators ARE matched, so `const` does not
+     match `let`, and `a + b` does not match `a - b`.
+   - Leaf nodes (identifiers, literals, keywords)
+     compare by exact source text: 'a' and "a" are
+     different leaves.
+   - A repeated $NAME must bind the same source text
+     everywhere it appears.
+   - Structural replace is deliberately NOT in this
+     build; matches already carry their $NAME
+     bindings, which is the seam a replace would use.
+
+   This block is pure: parsers are injected by the
+   glue as { "js:jsx", "js:ts", js, python } objects
+   with a Lezer .parse(text) method, so the harness
+   drives the identical code with the real grammars. */
+const AST_MAX_MATCHES = 200;
+const AST_PROJECT_MAX_FILES = 300;
+const AST_FILE_MAX_BYTES = 512 * 1024;
+const AST_DROP_TOKENS = { ";": 1, ",": 1, "(": 1, ")": 1,
+  "{": 1, "}": 1, "[": 1, "]": 1 };
+const AST_DROP_NODES = { LineComment: 1, BlockComment: 1,
+  Comment: 1 };
+const AST_WRAPPERS = { Script: 1, ExpressionStatement: 1 };
+const AST_EXT_LANG = { js: "js", mjs: "js", cjs: "js",
+  jsx: "js", ts: "js", tsx: "js", py: "python",
+  pyw: "python" };
+const AST_DIALECTS = { js: "jsx", mjs: "jsx", cjs: "jsx",
+  jsx: "jsx", ts: "ts", tsx: "ts" };
+const AST_LANG_LABEL = { js: "JavaScript",
+  python: "Python" };
+const AST_KNOWN_UNSUPPORTED = { rs: "Rust", go: "Go",
+  md: "Markdown", sql: "SQL", html: "HTML", htm: "HTML",
+  css: "CSS", json: "JSON", java: "Java", c: "C",
+  cpp: "C++", cc: "C++", h: "C/C++", sh: "Shell",
+  rb: "Ruby", php: "PHP", swift: "Swift", kt: "Kotlin",
+  txt: "plain text" };
+const AST_SKIP_DIRS = { ".git": 1, "node_modules": 1,
+  ".ghostide": 1, ".ghostide-history": 1,
+  "__pycache__": 1, ".venv": 1, "venv": 1, "dist": 1,
+  "build": 1 };
+function astExtOf(path) {
+  const m = /\.([A-Za-z0-9]+)$/.exec(
+    String(path || "").split("/").pop() || "");
+  return m ? m[1].toLowerCase() : "";
+}
+function astLangForPath(path) {
+  const ext = astExtOf(path);
+  const lang = AST_EXT_LANG[ext];
+  if (lang) return { ok: true, lang: lang,
+    dialect: AST_DIALECTS[ext] || null,
+    label: AST_LANG_LABEL[lang], ext: ext };
+  const label = AST_KNOWN_UNSUPPORTED[ext] ||
+    (ext ? ext.toUpperCase() : "this file");
+  return { ok: false, lang: null, dialect: null,
+    label: label, ext: ext,
+    reason: "structural search not available for " +
+      label + " yet" };
+}
+/* Project scope reuses the established skip set (the
+   checkpoint junk dirs + every dot path segment, the
+   same rule iter_text_files applies server-side). */
+function astProjectEligible(path) {
+  const parts = String(path || "").split("/");
+  for (const p of parts) {
+    if (!p) continue;
+    if (p.startsWith(".")) return false;
+    if (AST_SKIP_DIRS[p]) return false;
+  }
+  return true;
+}
+function astPreparePattern(lang, pattern) {
+  const raw = String(pattern || "");
+  if (lang !== "python") return { text: raw, error: null };
+  const text = raw
+    .replace(/\$\$\$([A-Za-z_][A-Za-z0-9_]*)?/g,
+      (m, n) => "__ghostMetaSeq" + (n ? "_" + n : ""))
+    .replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g,
+      (m, n) => "__ghostMeta_" + n);
+  if (text.indexOf("$") >= 0)
+    return { text: text, error: "pattern has a $ that " +
+      "is not a $NAME or $$$ metavariable" };
+  return { text: text, error: null };
+}
+function astMetaText(txt, lang) {
+  let s = String(txt || "").trim();
+  if (s.endsWith(";")) s = s.slice(0, -1).trim();
+  let m = null;
+  if (lang === "python") {
+    if ((m = /^__ghostMetaSeq(?:_([A-Za-z_][A-Za-z0-9_]*))?$/.exec(s)))
+      return { kind: "seq", name: m[1] || "" };
+    if ((m = /^__ghostMeta_([A-Za-z_][A-Za-z0-9_]*)$/.exec(s)))
+      return { kind: "single", name: m[1] };
+    return null;
+  }
+  if ((m = /^\$\$\$([A-Za-z_][A-Za-z0-9_]*)?$/.exec(s)))
+    return { kind: "seq", name: m[1] || "" };
+  if ((m = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(s)))
+    return { kind: "single", name: m[1] };
+  return null;
+}
+/* A node is a metavariable when its whole text is one
+   and it is simple: a leaf, or a one-child wrapper
+   (an expression statement around the identifier)
+   whose child is the same metavariable. */
+function astMetaOf(node, lang) {
+  const direct = astMetaText(node.text, lang);
+  if (!direct) return null;
+  if (!node.kids.length) return direct;
+  if (node.kids.length === 1) {
+    const inner = astMetaText(node.kids[0].text, lang);
+    if (inner && inner.kind === direct.kind &&
+        inner.name === direct.name) return direct;
+  }
+  return null;
+}
+function astConvert(tree, text) {
+  const cur = tree.cursor();
+  function build(depth) {
+    const node = { name: cur.name, from: cur.from,
+      to: cur.to, text: text.slice(cur.from, cur.to),
+      kids: [] };
+    if (depth > 600) return node;
+    if (cur.firstChild()) {
+      do {
+        if (AST_DROP_TOKENS[cur.name] ||
+            AST_DROP_NODES[cur.name]) continue;
+        node.kids.push(build(depth + 1));
+      } while (cur.nextSibling());
+      cur.parent();
+    }
+    return node;
+  }
+  return build(0);
+}
+function astFindError(node) {
+  if (node.name === "⚠") return node;
+  for (const k of node.kids) {
+    const e = astFindError(k);
+    if (e) return e;
+  }
+  return null;
+}
+function astBind(binds, name, kind, text) {
+  if (!name) return binds;
+  const prev = binds[name];
+  if (prev)
+    return (prev.kind === kind && prev.text === text)
+      ? binds : null;
+  const next = Object.assign({}, binds);
+  next[name] = { kind: kind, text: text };
+  return next;
+}
+/* Child-list matching. With exact set, the pattern
+   list must consume the target list completely (node
+   matching: a pattern ArgList with one argument does
+   not match a call with two). Without it, the pattern
+   list may match a prefix (the top-level sequence
+   search slides it over sibling lists). $$$ consumes
+   any run, with backtracking. */
+function astMatchKids(pk, tk, lang, binds, exact) {
+  if (!pk.length)
+    return (!exact || !tk.length)
+      ? { consumed: 0, binds: binds } : null;
+  const head = pk[0], rest = pk.slice(1);
+  const meta = astMetaOf(head, lang);
+  if (meta && meta.kind === "seq") {
+    for (let take = 0; take <= tk.length; take++) {
+      const joined = tk.slice(0, take)
+        .map((n) => n.text).join(" ");
+      const b2 = astBind(binds, meta.name, "seq", joined);
+      if (!b2) continue;
+      const r = astMatchKids(rest, tk.slice(take),
+        lang, b2, exact);
+      if (r) return { consumed: take + r.consumed,
+        binds: r.binds };
+    }
+    return null;
+  }
+  if (!tk.length) return null;
+  const b1 = astMatchNode(head, tk[0], lang, binds);
+  if (!b1) return null;
+  const r = astMatchKids(rest, tk.slice(1), lang, b1,
+    exact);
+  if (!r) return null;
+  return { consumed: 1 + r.consumed, binds: r.binds };
+}
+function astMatchNode(p, t, lang, binds) {
+  const meta = astMetaOf(p, lang);
+  if (meta) {
+    if (meta.kind === "seq") return null;
+    return astBind(binds, meta.name, "single", t.text);
+  }
+  if (p.name !== t.name) return null;
+  if (!p.kids.length)
+    return p.text === t.text ? binds : null;
+  const r = astMatchKids(p.kids, t.kids, lang, binds,
+    true);
+  return r ? r.binds : null;
+}
+function astParserFor(parsers, lang, dialect) {
+  if (!parsers) return null;
+  return parsers[lang + ":" + (dialect || "")] ||
+    parsers[lang] || null;
+}
+function astCompile(lang, dialect, pattern, parsers) {
+  const label = AST_LANG_LABEL[lang] || lang;
+  const parser = astParserFor(parsers, lang, dialect);
+  if (!parser) return { ok: false,
+    error: "structural search not available for " +
+      label + " yet" };
+  const prep = astPreparePattern(lang, pattern);
+  if (prep.error) return { ok: false, error: prep.error };
+  if (!prep.text.trim())
+    return { ok: false, error: "pattern is empty" };
+  let tree = null;
+  try { tree = parser.parse(prep.text); }
+  catch (e) {
+    return { ok: false, error: "pattern doesn't parse " +
+      "as " + label + ": " +
+      String((e && e.message) || e) };
+  }
+  const root = astConvert(tree, prep.text);
+  const err = astFindError(root);
+  if (err) return { ok: false,
+    error: "pattern doesn't parse as " + label +
+      ": unexpected " +
+      (err.text ? JSON.stringify(err.text.slice(0, 24))
+        : "end of pattern") +
+      " at column " + (err.from + 1) };
+  const kids = root.kids;
+  if (!kids.length)
+    return { ok: false, error: "pattern is empty" };
+  if (kids.length === 1) {
+    let core = kids[0];
+    while (AST_WRAPPERS[core.name] &&
+           core.kids.length === 1)
+      core = core.kids[0];
+    const meta = astMetaOf(core, lang);
+    if (meta && meta.kind === "seq")
+      return { ok: false, error: "pattern is only a " +
+        "wildcard - add code around $$$ so there is " +
+        "something to find" };
+    return { ok: true, lang: lang, dialect: dialect,
+      kind: "node", core: core, label: label };
+  }
+  return { ok: true, lang: lang, dialect: dialect,
+    kind: "seq", nodes: kids, label: label };
+}
+function astLineStarts(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++)
+    if (text[i] === "\n") starts.push(i + 1);
+  return starts;
+}
+function astLineCol(starts, pos) {
+  let lo = 0, hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= pos) lo = mid; else hi = mid - 1;
+  }
+  return { line: lo + 1, col: pos - starts[lo] + 1 };
+}
+function astBindTexts(binds) {
+  const out = {};
+  for (const k of Object.keys(binds || {}))
+    out[k] = binds[k].text;
+  return out;
+}
+function astSearchText(compiled, text, parsers, cap) {
+  const parser = astParserFor(parsers, compiled.lang,
+    compiled.dialect);
+  const root = astConvert(parser.parse(text), text);
+  const starts = astLineStarts(text);
+  const limit = cap || AST_MAX_MATCHES;
+  const out = [];
+  function hit(from, to, binds) {
+    const lc = astLineCol(starts, from);
+    out.push({ from: from, to: to, line: lc.line,
+      col: lc.col, text: text.slice(from, to),
+      binds: astBindTexts(binds) });
+  }
+  function walk(node) {
+    if (out.length >= limit) return;
+    if (compiled.kind === "node") {
+      const b = astMatchNode(compiled.core, node,
+        compiled.lang, {});
+      if (b) hit(node.from, node.to, b);
+    } else {
+      for (let off = 0; off <= node.kids.length; off++) {
+        const r = astMatchKids(compiled.nodes,
+          node.kids.slice(off), compiled.lang, {},
+          false);
+        if (r && r.consumed > 0) {
+          const first = node.kids[off];
+          const last = node.kids[off + r.consumed - 1];
+          hit(first.from, last.to, r.binds);
+          break;
+        }
+      }
+    }
+    for (const k of node.kids) {
+      if (out.length >= limit) return;
+      walk(k);
+    }
+  }
+  walk(root);
+  return out;
+}
+/* files: [{ path, text }] - text null when unreadable.
+   Every result carries engine: "structural"; files a
+   parser cannot handle land in skipped with the
+   reason, never in the results. */
+function astSearchFiles(pattern, files, parsers) {
+  const res = { engine: "structural", ok: true,
+    error: null, matches: [], searched: 0, skipped: [],
+    truncated: false, patternErrors: [] };
+  const groups = new Map();
+  for (const f of files || []) {
+    if (res.matches.length >= AST_MAX_MATCHES) {
+      res.truncated = true;
+      break;
+    }
+    if (res.searched >= AST_PROJECT_MAX_FILES) {
+      res.skipped.push({ path: f.path,
+        reason: "project cap (" +
+          AST_PROJECT_MAX_FILES + " files searched)" });
+      continue;
+    }
+    const info = astLangForPath(f.path);
+    if (!info.ok) {
+      res.skipped.push({ path: f.path,
+        reason: info.reason });
+      continue;
+    }
+    if (typeof f.text !== "string") {
+      res.skipped.push({ path: f.path,
+        reason: "could not be read" });
+      continue;
+    }
+    if (f.text.length > AST_FILE_MAX_BYTES) {
+      res.skipped.push({ path: f.path,
+        reason: "over the " +
+          (AST_FILE_MAX_BYTES / 1024) +
+          " KB structural-search file cap" });
+      continue;
+    }
+    const key = info.lang + ":" + (info.dialect || "");
+    if (!groups.has(key))
+      groups.set(key, astCompile(info.lang,
+        info.dialect, pattern, parsers));
+    const comp = groups.get(key);
+    if (!comp.ok) {
+      res.skipped.push({ path: f.path,
+        reason: comp.error });
+      if (!res.patternErrors.some(
+          (e) => e.error === comp.error))
+        res.patternErrors.push({ label: comp.label ||
+          info.label, error: comp.error });
+      continue;
+    }
+    res.searched++;
+    const ms = astSearchText(comp, f.text, parsers,
+      AST_MAX_MATCHES - res.matches.length);
+    for (const m of ms)
+      res.matches.push({ path: f.path, from: m.from,
+        to: m.to, line: m.line, col: m.col,
+        text: m.text, binds: m.binds,
+        engine: "structural" });
+    if (res.matches.length >= AST_MAX_MATCHES)
+      res.truncated = true;
+  }
+  if (!res.searched && res.patternErrors.length &&
+      !res.matches.length) {
+    res.ok = false;
+    res.error = res.patternErrors[0].error;
+  }
+  return res;
+}
+try { window.__ghostAstSearch = { AST_MAX_MATCHES,
+  AST_PROJECT_MAX_FILES, AST_FILE_MAX_BYTES,
+  astLangForPath, astProjectEligible, astPreparePattern,
+  astMetaOf, astCompile, astSearchText, astSearchFiles }; }
+catch (e) {}
+/*@@ASTSEARCH-END@@*/
+
+/* v3.53.0 glue: the parsers are the boot grammars
+   themselves, configured exactly as langFor configures
+   the packs (jsx dialect for .js/.jsx, ts for .ts/.tsx). */
+const AST_PARSERS = {
+  "js:jsx": lezerJsParser.configure({ dialect: "jsx" }),
+  "js:ts": lezerJsParser.configure({ dialect: "ts" }),
+  js: lezerJsParser,
+  python: lezerPythonParser,
+};
+let astMatches = [];
+function astUpdateLangNote() {
+  const el = $("findAstLang");
+  if (!el) return;
+  if (!currentFile) {
+    el.textContent = "Structural search parses with " +
+      "the real Lezer grammars: JavaScript / " +
+      "TypeScript and Python. Open a file, or search " +
+      "the whole project.";
+    return;
+  }
+  const info = astLangForPath(currentFile);
+  el.textContent = info.ok
+    ? "Structural: this file is " + info.label +
+      " - the pattern is parsed as " + info.label +
+      " and matched against the parse tree (comments " +
+      "and strings never match)."
+    : "Structural search is not available for " +
+      info.label + " yet - this file is skipped; " +
+      "project scope still searches JS/TS and Python " +
+      "files.";
+}
+async function astCollectFiles(scope) {
+  if (scope === "current") {
+    if (!currentFile) return { error: "No file is open." };
+    return { files: [{ path: currentFile,
+      text: view.state.doc.toString() }] };
+  }
+  if (scope === "open") {
+    const files = [];
+    for (const [p, st] of tabStates)
+      files.push({ path: p, text: st.doc.toString() });
+    if (currentFile && !tabStates.has(currentFile))
+      files.push({ path: currentFile,
+        text: view.state.doc.toString() });
+    if (splitFile && splitView &&
+        !files.some((f) => f.path === splitFile))
+      files.push({ path: splitFile,
+        text: splitView.state.doc.toString() });
+    if (!files.length)
+      return { error: "No files are open." };
+    return { files: files };
+  }
+  let listing = null;
+  try {
+    const r = await fetch("/api/files");
+    listing = await r.json();
+  } catch (e) { /* fall through to the error below */ }
+  if (!listing || listing.error)
+    return { error: "Could not list the project files." };
+  const eligible = (listing.files || [])
+    .filter((f) => f.type === "file")
+    .map((f) => f.path)
+    .filter(astProjectEligible);
+  const files = [];
+  for (const p of eligible.slice(0, AST_PROJECT_MAX_FILES)) {
+    try {
+      const fr = await fetch("/api/file?path=" +
+        encodeURIComponent(p));
+      const fd = await fr.json();
+      files.push({ path: p,
+        text: typeof fd.content === "string"
+          ? fd.content : null });
+    } catch (e) { files.push({ path: p, text: null }); }
+  }
+  return { files: files, eligibleTotal: eligible.length };
+}
+async function astJumpToRange(path, from, to) {
+  await openFile(path);
+  try {
+    view.dispatch({ selection: { anchor: from, head: to },
+      scrollIntoView: true });
+    view.focus();
+  } catch (e) { /* file changed since the search */ }
+}
+$("findAst").onclick = async () => {
+  if (sshRefuse()) return;
+  const pattern = $("findAstPattern").value;
+  const box = $("findResults");
+  if (!pattern.trim()) {
+    box.textContent = "Type a code pattern first - " +
+      "$NAME matches any single node, $$$ matches " +
+      "any sequence.";
+    return;
+  }
+  box.textContent = "parsing and matching…";
+  const got = await astCollectFiles($("findAstScope").value);
+  if (got.error) { box.textContent = got.error; return; }
+  const res = astSearchFiles(pattern, got.files, AST_PARSERS);
+  astMatches = res.matches;
+  while (box.firstChild) box.removeChild(box.firstChild);
+  if (!res.ok) { box.textContent = res.error; return; }
+  const head = document.createElement("div");
+  head.className = "dim";
+  let summary = "🧩 Structural search (Lezer AST, " +
+    "JavaScript/TypeScript + Python): " +
+    res.matches.length + " match" +
+    (res.matches.length === 1 ? "" : "es") + " in " +
+    new Set(res.matches.map((m) => m.path)).size +
+    " file(s), " + res.searched + " file(s) searched";
+  if (got.eligibleTotal &&
+      got.eligibleTotal > got.files.length)
+    summary += "; project has " + got.eligibleTotal +
+      " eligible files, over the " +
+      AST_PROJECT_MAX_FILES + "-file cap";
+  const noParser = res.skipped.filter((s) =>
+    s.reason.indexOf("not available") >= 0).length;
+  const capped = res.skipped.filter((s) =>
+    s.reason.indexOf("cap") >= 0).length;
+  const otherSkip = res.skipped.length - noParser - capped;
+  if (noParser) summary += "; " + noParser +
+    " file(s) skipped (no structural parser)";
+  if (capped) summary += "; " + capped +
+    " file(s) skipped (cap)";
+  if (otherSkip) summary += "; " + otherSkip +
+    " file(s) skipped";
+  head.textContent = summary;
+  box.appendChild(head);
+  for (const pe of res.patternErrors) {
+    const n = document.createElement("div");
+    n.className = "dim";
+    n.textContent = pe.error;
+    box.appendChild(n);
+  }
+  if (!res.matches.length) {
+    const n = document.createElement("div");
+    n.textContent = "No structural matches.";
+    box.appendChild(n);
+    return;
+  }
+  const byFile = new Map();
+  for (const m of res.matches) {
+    if (!byFile.has(m.path)) byFile.set(m.path, []);
+    byFile.get(m.path).push(m);
+  }
+  for (const [path, ms] of byFile) {
+    const fh = document.createElement("div");
+    fh.className = "findRow";
+    fh.textContent = "📄 " + path + " (" + ms.length + ")";
+    fh.onclick = () => openFile(path);
+    box.appendChild(fh);
+    for (const m of ms) {
+      const row = document.createElement("div");
+      row.className = "findRow";
+      row.style.paddingLeft = "22px";
+      const flat = m.text.replace(/\s+/g, " ").slice(0, 160);
+      row.textContent = m.line + "  " + flat;
+      const bindNames = Object.keys(m.binds || {});
+      if (bindNames.length)
+        row.title = bindNames.map((k) => "$" + k +
+          " = " + m.binds[k]).join("\n");
+      row.onclick = () => astJumpToRange(path, m.from, m.to);
+      box.appendChild(row);
+    }
+  }
+  if (res.truncated) {
+    const n = document.createElement("div");
+    n.className = "dim";
+    n.textContent = "(stopped at " + AST_MAX_MATCHES +
+      " matches)";
+    box.appendChild(n);
+  }
+};
+$("findAstPattern").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("findAst").click();
+});
+try {
+  const savedAst = JSON.parse(
+    localStorage.getItem("ghostide.findAst") || "{}");
+  if (savedAst.p) $("findAstPattern").value = savedAst.p;
+  if (savedAst.s) $("findAstScope").value = savedAst.s;
+} catch (e) { /* storage off */ }
+for (const astEl of [$("findAstPattern"), $("findAstScope")]) {
+  if (astEl) astEl.addEventListener("change", () => {
+    try {
+      localStorage.setItem("ghostide.findAst", JSON.stringify({
+        p: $("findAstPattern").value,
+        s: $("findAstScope").value }));
+    } catch (e) { /* storage off */ }
+  });
+}
+
 /* Project find / replace (2.5) */
 $("findBtn").onclick = () => {
   if (sshRefuse()) return;
   $("findPanel").classList.toggle("hidden");
+  astUpdateLangNote();
 };
 $("findClose").onclick = () => $("findPanel").classList.add("hidden");
 /* Cycle 7 I17: the find text itself persists - a

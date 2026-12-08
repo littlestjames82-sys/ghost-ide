@@ -542,3 +542,39 @@ we know about, stated plainly - most are trade-offs, not surprises.
   Disconnect ends it immediately. If the app process dies
   with a session up, the master exits on its own when the
   persist window lapses.
+
+## Structural (AST) search (v3.53.0)
+- The find panel's AST mode parses the pattern and the code
+  with the Lezer grammars the editor ships (@lezer/javascript,
+  @lezer/python) and matches parse trees. It ships for
+  JavaScript/TypeScript and Python only. Other languages
+  (Rust, Go, Markdown, SQL, HTML, CSS, JSON, ...) have
+  highlighting grammars whose node vocabularies were not
+  audited for matching; their files are reported as
+  "structural search not available for X yet" and skipped -
+  the text search never silently serves them.
+- Python has no $ identifiers, so Python patterns are
+  rewritten before parsing ($NAME -> __ghostMeta_NAME,
+  $$$ -> __ghostMetaSeq) and then parsed by the real Python
+  grammar. Code that literally names a variable
+  __ghostMeta_X would collide with a metavariable; the
+  prefix was chosen to make that vanishingly unlikely.
+- Leaf nodes compare by exact source text: 'a' and "a" are
+  different leaves, and 1 does not match 1.0. Structural
+  punctuation (parentheses, braces, brackets, commas,
+  semicolons) is implied by the tree and not matched;
+  keywords and operators are matched.
+- Comments are not part of the matched tree: a pattern
+  cannot look for a comment, and a comment sitting inside
+  an otherwise matching region does not block the match.
+- .tsx files are parsed with the ts dialect, mirroring the
+  editor's own langFor choice; JSX regions in a .tsx file
+  parse as error nodes and simply never match (the rest of
+  the file still searches). A file with syntax errors is
+  searched the same way - error regions hold no matchable
+  structure.
+- Project scope caps: 300 files searched, 512 KB per file,
+  dot paths and the established junk dirs skipped; the
+  summary line states when a cap was hit. There is no
+  structural replace yet; matches carry their $NAME
+  bindings, which is the seam a replace would build on.

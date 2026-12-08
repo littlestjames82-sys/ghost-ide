@@ -713,7 +713,7 @@
       "format": "esm"
     },
     "web/src/main.js": {
-      "bytes": 1128092,
+      "bytes": 1150655,
       "imports": [
         {
           "path": "node_modules/@codemirror/view/dist/index.js",
@@ -759,6 +759,16 @@
           "path": "node_modules/@codemirror/lang-json/dist/index.js",
           "kind": "import-statement",
           "original": "@codemirror/lang-json"
+        },
+        {
+          "path": "node_modules/@lezer/javascript/dist/index.js",
+          "kind": "import-statement",
+          "original": "@lezer/javascript"
+        },
+        {
+          "path": "node_modules/@lezer/python/dist/index.js",
+          "kind": "import-statement",
+          "original": "@lezer/python"
         },
         {
           "path": "node_modules/@codemirror/theme-one-dark/dist/index.js",
@@ -823,7 +833,7 @@
     "web/app.js": {
       "imports": [
         {
-          "path": "web/chunks/chunk-D4GJKSF7.js",
+          "path": "web/chunks/chunk-3454Q7HK.js",
           "kind": "import-statement"
         },
         {
@@ -835,7 +845,7 @@
           "kind": "import-statement"
         },
         {
-          "path": "web/chunks/markdown-FHAB7ZHT.js",
+          "path": "web/chunks/markdown-CDNVGQ22.js",
           "kind": "dynamic-import"
         },
         {
@@ -875,10 +885,10 @@
           "bytesInOutput": 656
         },
         "node_modules/@lezer/python/dist/index.js": {
-          "bytesInOutput": 43896
+          "bytesInOutput": 43897
         },
         "node_modules/@codemirror/lang-python/dist/index.js": {
-          "bytesInOutput": 11666
+          "bytesInOutput": 11667
         },
         "node_modules/@lezer/json/dist/index.js": {
           "bytesInOutput": 1803
@@ -893,15 +903,15 @@
           "bytesInOutput": 287
         },
         "web/src/main.js": {
-          "bytesInOutput": 947612
+          "bytesInOutput": 966056
         }
       },
-      "bytes": 1126135
+      "bytes": 1144591
     },
-    "web/chunks/markdown-FHAB7ZHT.js": {
+    "web/chunks/markdown-CDNVGQ22.js": {
       "imports": [
         {
-          "path": "web/chunks/chunk-D4GJKSF7.js",
+          "path": "web/chunks/chunk-3454Q7HK.js",
           "kind": "import-statement"
         },
         {
@@ -930,7 +940,7 @@
       },
       "bytes": 86857
     },
-    "web/chunks/chunk-D4GJKSF7.js": {
+    "web/chunks/chunk-3454Q7HK.js": {
       "imports": [
         {
           "path": "web/chunks/chunk-VOMURBBD.js",
@@ -945,7 +955,8 @@
         "css",
         "html",
         "htmlCompletionSource",
-        "javascript"
+        "javascript",
+        "parser"
       ],
       "inputs": {
         "node_modules/@lezer/javascript/dist/index.js": {
@@ -967,7 +978,7 @@
           "bytesInOutput": 23258
         }
       },
-      "bytes": 172095
+      "bytes": 172105
     },
     "web/chunks/sql-ZZHF4HQP.js": {
       "imports": [
