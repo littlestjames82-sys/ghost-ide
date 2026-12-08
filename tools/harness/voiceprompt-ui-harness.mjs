@@ -115,12 +115,15 @@ ck("M7 native: the error and device decisions live " +
    voiceSupport.includes('return "network";') &&
    voiceSupport.includes('return "nomatch";') &&
    voiceSupport.includes('return "busy";'));
-ck("M7 manifest: still exactly 7 permissions, " +
-   "RECORD_AUDIO among them, nothing added",
+ck("M7 manifest: exactly 8 permissions (v3.29 " +
+   "added REQUEST_INSTALL_PACKAGES for the update " +
+   "install), RECORD_AUDIO among them",
    (manifestXml.match(/uses-permission/g) || []).length
-     === 7 &&
+     === 8 &&
    manifestXml.includes(
-     'android.permission.RECORD_AUDIO'));
+     'android.permission.RECORD_AUDIO') &&
+   manifestXml.includes(
+     'android.permission.REQUEST_INSTALL_PACKAGES'));
 ck("M7 gate: the three composer states are measured",
    gate.includes("voice-composer") &&
    gate.includes("voice-listening") &&

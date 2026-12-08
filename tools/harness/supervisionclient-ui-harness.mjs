@@ -19,7 +19,7 @@
 // follow-up lines, the panel markup and overlay
 // list, the native half (Pairing rules, the bridge
 // quartet, the pairing store file, the manifest
-// still at 7 permissions), and the documents (the
+// still at 8 permissions (v3.29 added REQUEST_INSTALL_PACKAGES)), and the documents (the
 // task format's followups convention, PAIRING.md's
 // supervision section).
 //
@@ -152,7 +152,7 @@ ck("M10 surfaces: the Pair panel section, the " +
    src.includes('$("toolSupervision")'));
 ck("M10 native: the Pairing rules, the bridge " +
    "quartet, the pairing store file, and the " +
-   "manifest still at 7 permissions",
+   "manifest still at 8 permissions",
    pairingJava.includes('"X-Supervision-Token"') &&
    pairingJava.includes("GitTokenStore.normHost") &&
    mainActivity.includes("savePairToken") &&
@@ -162,7 +162,7 @@ ck("M10 native: the Pairing rules, the bridge " +
    keystoreJava.includes("forPairing") &&
    keystoreJava.includes('"pair-tokens.dat"') &&
    (manifest.match(/uses-permission/g) || [])
-     .length === 7);
+     .length === 8);
 ck("M10 docs and gate: the followups convention, " +
    "the PAIRING.md supervision section, and the " +
    "viewport gate's supervision states",

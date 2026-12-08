@@ -2,7 +2,27 @@
 
 GhostIDE desktop and Android ship on one version train. The
 in-app changelog (Settings, then About) carries the full
-193-entry history; this file covers the current run.
+196-entry history; this file covers the current run.
+
+## 3.29.0 — Dec 7, 2026 — In-app update download + verified install
+
+- The update banner's Download now fetches the new APK
+  inside the app, with progress and Cancel in the banner,
+  instead of handing it to the browser.
+- Before Install is offered, the download is verified
+  against the update manifest: exact size AND SHA-256.
+  A mismatch discards the file and no install is offered;
+  the banner says what failed, and the browser route is
+  offered as a fallback.
+- Install hands the verified file to the Android
+  installer. This adds one permission,
+  REQUEST_INSTALL_PACKAGES (8 total), and Android's
+  per-app "install unknown apps" setting still gates it:
+  when it is off, the flow opens that settings screen and
+  the verified download waits for a second tap.
+- Snooze (Later), the daily check, the Settings manual
+  check, and silent up-to-date/offline behaviour are
+  unchanged. Not published: code push only.
 
 ## 3.28.0 — Dec 7, 2026 — Large File Mode (performance pass)
 

@@ -9652,13 +9652,18 @@ initSymbolRow();
    notices); automatic checks at most once a day;
    Later snoozes one versionCode, never the next;
    every failure is silent on an automatic check and
-   plainly spoken only on a manual one. The app never
-   downloads or installs anything here: Download
-   hands the APK URL to the system browser and the
-   user installs it over this build themselves. The
-   manifest's sha256 and sizeBytes are published for
-   a future verified in-app download step; this
-   check verifies no download it never made. */
+   plainly spoken only on a manual one.
+   v3.29: Download now downloads in-app through the
+   GhostNative update bridge: the native side streams
+   the APK into app-private storage, verifies its size
+   AND its SHA-256 against the manifest's sizeBytes
+   and sha256, and only a verified file is offered to
+   the Android installer (which still asks the user,
+   and still needs the system's per-app install
+   permission). A mismatch deletes the file and no
+   install is offered. The browser hand-off
+   (openExternal) remains the fallback when the
+   bridge is absent or the download cannot start. */
 const APK_UPDATE_KEY = "ghostide-apkupdate";
 const APK_UPDATE_URL_KEY = "ghostide-apkupdate-url";
 const APK_UPDATE_MANIFEST_URL =
@@ -9716,11 +9721,65 @@ function apkUpdateEvaluate(manifest, currentCode) {
   if (!manifest.version || !manifest.apkUrl ||
       !/^https:\/\//i.test(String(manifest.apkUrl)))
     return null;
+  /* v3.29: the verification facts ride the notice.
+     sha256 is carried only when it is a full 64-hex
+     digest and sizeBytes only when it is a positive
+     number; without both, the in-app download cannot
+     verify and the notice falls back to the browser
+     hand-off (apkUpdateInAppAvailable says no). */
+  const sha = typeof manifest.sha256 === "string" &&
+    /^[0-9a-f]{64}$/i.test(manifest.sha256)
+    ? manifest.sha256.toLowerCase() : "";
+  const size = typeof manifest.sizeBytes === "number" &&
+    isFinite(manifest.sizeBytes) && manifest.sizeBytes > 0
+    ? Math.floor(manifest.sizeBytes) : 0;
   return { version: String(manifest.version),
     versionCode: code,
     apkUrl: String(manifest.apkUrl),
+    sha256: sha, sizeBytes: size,
     notesUrl: typeof manifest.notesUrl === "string"
       ? manifest.notesUrl : "" };
+}
+function apkUpdateInAppAvailable(notice, bridge) {
+  /* The in-app verified download needs the notice's
+     verification facts AND a bridge that actually
+     carries the update methods (an older shell has
+     GhostNative without them). Anything less falls
+     back to the browser hand-off. */
+  return !!notice && !!notice.sha256 &&
+    notice.sizeBytes > 0 && !!bridge &&
+    typeof bridge.updateDownloadStart === "function" &&
+    typeof bridge.updateDownloadStatus === "function" &&
+    typeof bridge.updateInstall === "function";
+}
+function apkUpdateStatusView(status) {
+  /* Pure mapping of one native status poll to what
+     the banner may show. The install action exists
+     ONLY in the verified phase: a download error -
+     including a hash/size verification failure, whose
+     file the native side has already deleted - maps
+     to "failed" with installOffered false, always. */
+  const s = status && typeof status === "object"
+    ? status : {};
+  const state = typeof s.state === "string"
+    ? s.state : "idle";
+  if (state === "running")
+    return { phase: "downloading", installOffered: false,
+      percent: typeof s.percent === "number"
+        ? s.percent : -1 };
+  if (state === "verified")
+    return { phase: "verified", installOffered: true,
+      version: typeof s.version === "string"
+        ? s.version : "",
+      shaShort: typeof s.shaShort === "string"
+        ? s.shaShort : "" };
+  if (state === "error")
+    return { phase: "failed", installOffered: false,
+      error: typeof s.error === "string" && s.error
+        ? s.error : "download failed" };
+  if (state === "cancelled")
+    return { phase: "cancelled", installOffered: false };
+  return { phase: "idle", installOffered: false };
 }
 function apkUpdateManualMessage(res, currentVersion) {
   if (!res || res.error)
@@ -9770,34 +9829,55 @@ try {
     apkUpdateOnAndroid, apkUpdateManifestUrl,
     apkUpdateState, saveApkUpdateState,
     apkUpdateEvaluate, apkUpdateManualMessage,
-    apkUpdateRun, showApkUpdateNotice,
+    apkUpdateRun, apkUpdateInAppAvailable,
+    apkUpdateStatusView, showApkUpdateNotice,
     hideApkUpdateNotice };
 } catch (e) {}
 /*@@APKUPDATE-END@@*/
 
-/* M5 wiring: the banner, the Download hand-off to
-   the system browser, the Settings button's Android
-   branch and the once-a-day automatic check. DOM is
-   built with textContent and createElement only. */
+/* M5 wiring, v3.29 flow: the banner, the verified
+   in-app download (progress + Install in the banner),
+   the browser hand-off as fallback, the Settings
+   button's Android branch and the once-a-day
+   automatic check. DOM is built with textContent
+   and createElement only. */
 let apkUpdateNoticeData = null;
+let apkUpdatePollTimer = null;
+function apkUpdateBannerButtons(mode) {
+  /* mode: "offer" (Download), "downloading" (Cancel),
+     "verified" (Install), "failed" (Download = retry).
+     Later/Dismiss stay available in every mode. */
+  const dl = $("updateDownloadBtn");
+  const inst = $("updateInstallBtn");
+  const cancel = $("updateCancelBtn");
+  if (dl) dl.classList.toggle("hidden",
+    mode === "downloading" || mode === "verified");
+  if (inst) inst.classList.toggle("hidden",
+    mode !== "verified");
+  if (cancel) cancel.classList.toggle("hidden",
+    mode !== "downloading");
+}
 function showApkUpdateNotice(notice) {
   const b = $("updateBanner");
   if (!b || !notice) return;
   apkUpdateNoticeData = notice;
+  apkUpdateBannerButtons("offer");
   $("updateBannerBody").textContent =
     "GhostIDE v" + notice.version + " is available. " +
-    "Download opens the new APK in your browser; " +
-    "install it over this build to update. The app " +
-    "itself never downloads or installs updates.";
+    "Download fetches it inside the app and verifies " +
+    "it against the update manifest before offering " +
+    "to install.";
   b.classList.remove("hidden");
 }
 function hideApkUpdateNotice() {
   const b = $("updateBanner");
   if (b) b.classList.add("hidden");
+  if (apkUpdatePollTimer) {
+    clearInterval(apkUpdatePollTimer);
+    apkUpdatePollTimer = null;
+  }
 }
-function apkUpdateOpenDownload() {
-  const n = apkUpdateNoticeData;
-  if (!n || !/^https:\/\//i.test(n.apkUrl)) return;
+function apkUpdateOpenExternalFallback(n) {
   try {
     if (window.GhostNative &&
         window.GhostNative.openExternal) {
@@ -9806,6 +9886,107 @@ function apkUpdateOpenDownload() {
     }
   } catch (e) {}
   try { window.open(n.apkUrl, "_blank"); } catch (e) {}
+}
+function apkUpdatePoll() {
+  let status = null;
+  try {
+    status = JSON.parse(
+      window.GhostNative.updateDownloadStatus());
+  } catch (e) {}
+  const view = apkUpdateStatusView(status);
+  const body = $("updateBannerBody");
+  const n = apkUpdateNoticeData;
+  if (view.phase === "downloading") {
+    if (body) body.textContent =
+      "Downloading GhostIDE v" + (n ? n.version : "") +
+      (view.percent >= 0
+        ? " - " + view.percent + "%"
+        : "…");
+    return;
+  }
+  clearInterval(apkUpdatePollTimer);
+  apkUpdatePollTimer = null;
+  if (view.phase === "verified") {
+    apkUpdateBannerButtons("verified");
+    if (body) body.textContent =
+      "GhostIDE v" + view.version + " downloaded and " +
+      "verified (SHA-256 " + view.shaShort + "…, size " +
+      "and checksum match the update manifest). " +
+      "Install hands it to the Android installer.";
+    return;
+  }
+  if (view.phase === "cancelled") {
+    apkUpdateBannerButtons("offer");
+    if (body) body.textContent =
+      "Download cancelled. Download restarts it inside " +
+      "the app, verified against the update manifest.";
+    return;
+  }
+  /* failed (or the bridge went silent): honest text,
+     Download retries, and the browser route is
+     offered as the fallback. */
+  apkUpdateBannerButtons("failed");
+  if (body) body.textContent =
+    "Update download failed: " + (view.error || "") +
+    " No file was kept. Download retries in the app, " +
+    "or use the browser instead:";
+  const bb = $("updateBanner");
+  if (bb && n) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Open in browser";
+    btn.onclick = () => apkUpdateOpenExternalFallback(n);
+    body.appendChild(document.createTextNode(" "));
+    body.appendChild(btn);
+  }
+}
+function apkUpdateOpenDownload() {
+  const n = apkUpdateNoticeData;
+  if (!n || !/^https:\/\//i.test(n.apkUrl)) return;
+  /* Primary path (v3.29): the verified in-app
+     download. The bridge must carry the update
+     methods AND the notice the manifest's
+     verification facts; anything less falls back to
+     the browser hand-off, exactly as M5 behaved. */
+  let bridge = null;
+  try { bridge = window.GhostNative || null; }
+  catch (e) {}
+  if (apkUpdateInAppAvailable(n, bridge)) {
+    let started = false;
+    try {
+      started = !!bridge.updateDownloadStart(
+        n.apkUrl, n.sha256, n.sizeBytes, n.version);
+    } catch (e) {}
+    if (started) {
+      apkUpdateBannerButtons("downloading");
+      $("updateBannerBody").textContent =
+        "Downloading GhostIDE v" + n.version + "…";
+      const b = $("updateBanner");
+      if (b) b.classList.remove("hidden");
+      clearInterval(apkUpdatePollTimer);
+      apkUpdatePollTimer = setInterval(apkUpdatePoll, 700);
+      return "inapp";
+    }
+  }
+  apkUpdateOpenExternalFallback(n);
+  return "external";
+}
+function apkUpdateInstallNow() {
+  let r = "not-ready";
+  try { r = window.GhostNative.updateInstall(); }
+  catch (e) {}
+  const body = $("updateBannerBody");
+  if (r === "need-permission" && body)
+    body.textContent =
+      "Android needs GhostIDE allowed to install " +
+      "updates. The system settings screen is open - " +
+      "allow it, come back, and tap Install again. " +
+      "The verified download is kept.";
+  else if (r === "not-ready" && body)
+    body.textContent =
+      "The verified update is not ready to install. " +
+      "Download it again to re-verify.";
+  /* "started": the system installer is on screen. */
 }
 async function apkUpdateFetchText(url) {
   /* The manifest fetch rides /api/http (see the
@@ -9871,8 +10052,23 @@ async function apkUpdateManualCheck() {
 }
 const updDlBtn = $("updateDownloadBtn");
 if (updDlBtn) updDlBtn.onclick = () => {
-  apkUpdateOpenDownload();
-  hideApkUpdateNotice();
+  /* In-app path: the banner stays up and becomes the
+     progress + install surface. Browser fallback:
+     the old behaviour, banner closes. */
+  if (apkUpdateOpenDownload() !== "inapp")
+    hideApkUpdateNotice();
+};
+const updInstallBtn = $("updateInstallBtn");
+if (updInstallBtn) updInstallBtn.onclick = () => {
+  apkUpdateInstallNow();
+};
+const updCancelBtn = $("updateCancelBtn");
+if (updCancelBtn) updCancelBtn.onclick = () => {
+  try {
+    if (window.GhostNative &&
+        window.GhostNative.updateDownloadCancel)
+      window.GhostNative.updateDownloadCancel();
+  } catch (e) {}
 };
 const updLaterBtn = $("updateLaterBtn");
 if (updLaterBtn) updLaterBtn.onclick = () => {

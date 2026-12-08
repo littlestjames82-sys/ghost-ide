@@ -10,7 +10,7 @@
 // interruption copy and Resume wiring with no em
 // dashes, the native half (Supervision decisions,
 // RunService, the bridge methods, the manifest still
-// at 7 permissions), the schema document's M2
+// at 8 permissions (v3.29 added REQUEST_INSTALL_PACKAGES)), the schema document's M2
 // section, and the viewport gate's two M2 states.
 //
 // Live pins: the TASKFORMAT + SUPERVISION region is
@@ -105,7 +105,7 @@ ck("M2 panel: interruption truth, the resume offer "
    src.includes("If Android closes the app, a ") &&
    !block.includes("—"));
 ck("M2 native: the decision class, the run service "
-   + "and the bridge methods, permissions still 7",
+   + "and the bridge methods, permissions still 8",
    supervisionJava.includes("shouldNotify") &&
    supervisionJava.includes("approvalBody") &&
    supervisionJava.includes("cleanTitle") &&
@@ -117,7 +117,7 @@ ck("M2 native: the decision class, the run service "
    mainActivity.includes("appForeground") &&
    manifest.includes(".RunService") &&
    (manifest.match(/uses-permission/g) || [])
-     .length === 7);
+     .length === 8);
 ck("M2 doc and gate: the format document carries "
    + "the supervision section, the gate the two "
    + "states",

@@ -63,6 +63,15 @@ we know about, stated plainly - most are trade-offs, not surprises.
   networks only, and LAN serving is off by default.
 
 ## Phone build
+- Updates (v3.29.0): the update banner downloads the new APK
+  inside the app and verifies its size and SHA-256 against the
+  update manifest before offering Install; a mismatch discards
+  the file and no install is offered. Installing needs the
+  REQUEST_INSTALL_PACKAGES permission (the app's 8th) and
+  Android's per-app "install unknown apps" setting - when that
+  setting is off, the flow opens its settings screen and the
+  verified download waits for you to come back and tap Install
+  again. The browser hand-off remains as a fallback.
 - arm64-v8a only. Older 32-bit phones cannot load the engine.
 - The 3B model wants a phone with ~6 GB RAM or more; on smaller
   phones it may load slowly or be killed by the OS under pressure.

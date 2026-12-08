@@ -89,7 +89,7 @@ ck("M6 native: battery and storage read with no " +
    mainActivity.includes("registerReceiver(null") &&
    mainActivity.includes("new StatFs(getFilesDir()") &&
    (manifestXml.match(/uses-permission/g) || []).length
-     === 7 &&
+     === 8 &&
    !manifestXml.includes("BATTERY_STATS"));
 ck("M6 native: readouts and marks on the store " +
    "screens",
