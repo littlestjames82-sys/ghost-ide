@@ -224,6 +224,27 @@ we know about, stated plainly - most are trade-offs, not surprises.
   menu's Models screen still switches the old way
   (it reloads the IDE page; the conversation
   restores from its saved record).
+- Crash catcher (v3.41.0): if the app's own Java code
+  crashes (in the main activity, the IDE server threads
+  or the download service), the exception is written to
+  a report in the app's private storage, and the next
+  launch opens on a crash screen showing what happened
+  - app and Android version, device, the full stack
+  trace - with Share, Copy and Dismiss. The report is
+  claimed when the screen shows it, so the same report
+  can never appear twice or loop. Nothing is sent
+  anywhere automatically: the report leaves the phone
+  only if you share or copy it yourself (it can
+  contain file paths from your workspace, which is
+  exactly why sharing is your tap, not the app's).
+  Real limits: this catches Java exceptions only - a
+  native fault that kills the process without one (a
+  segfault inside a bundled library such as llama.cpp)
+  leaves nothing for a Java handler to write, and the
+  OS killing the app under memory pressure is not a
+  crash and leaves no report either. The handler and
+  screen are proven by JVM tests and harness pins;
+  a real crash has not yet been driven on a phone.
 - arm64-v8a only. Older 32-bit phones cannot load the engine.
 - The 3B model wants a phone with ~6 GB RAM or more; on smaller
   phones it may load slowly or be killed by the OS under pressure.

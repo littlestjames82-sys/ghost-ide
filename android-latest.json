@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.40.0.apk",
- "notes": "TalkBack / accessibility audit + fixes: measured WCAG AA contrast fixes (faint ink token, placeholders, four accent hover pairs, solid focus outline), programmatic labels for every button and field, panel focus management with return-to-opener, keyboard-reachable list rows, and screen-reader announcements that no longer stream token by token. ACCESSIBILITY.md records the audit and the honest remainder: no real TalkBack device session has been run. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.41.0.apk",
+ "notes": "Java-side crash catcher: a crash in the app's own code is written to a report on the phone, and the next launch opens on a crash screen showing what happened, with Share, Copy and Dismiss. Nothing is sent anywhere automatically - the report leaves the phone only when you share it. Honest limit: a native fault that kills the process without a Java exception cannot be caught by a Java handler. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T08:10:00Z",
- "sha256": "f53de2ae920171ea44f8c59ba8b05167b77e0ee38120fc6d2a2023e264e7c249",
- "sizeBytes": 21191009,
- "version": "3.40.0",
- "versionCode": 239
+ "publishedAt": "2026-12-08T08:32:53Z",
+ "sha256": "eb9706afbc8cdd36b977f8c6f6beed29524a10fb8c3bcbaec2becaaf6f665367",
+ "sizeBytes": 21191010,
+ "version": "3.41.0",
+ "versionCode": 240
 }

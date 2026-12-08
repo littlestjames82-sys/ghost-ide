@@ -72,9 +72,9 @@ const ck = (n, c) => {
 const count = (s, sub) => s.split(sub).length - 1;
 
 /* ---------- manifest + resources ---------- */
-ck("LAUNCHER manifest: 3.40.0 / versionCode 239",
-   manifestXml.includes('android:versionName="3.40.0"') &&
-   manifestXml.includes('android:versionCode="239"'));
+ck("LAUNCHER manifest: 3.41.0 / versionCode 240",
+   manifestXml.includes('android:versionName="3.41.0"') &&
+   manifestXml.includes('android:versionCode="240"'));
 ck("LAUNCHER manifest: MainActivity carries the " +
    "app-shortcuts meta-data",
    manifestXml.includes(
@@ -211,10 +211,10 @@ ck("LAUNCHER web: switchWorkspace is quiet-aware, " +
    src.includes("if (!quiet) alert(d.error);") &&
    src.includes("pushLauncherState();"));
 ck("LAUNCHER web: versions agree (server.py + " +
-   "IdeServer at 3.40.0)",
-   serverPy.includes('APP_VERSION = "3.40.0"') &&
+   "IdeServer at 3.41.0)",
+   serverPy.includes('APP_VERSION = "3.41.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.40.0";'));
+     'static final String VERSION = "3.41.0";'));
 
 /* ---------- live drive of the block ---------- */
 const blk = src.slice(blkStart, blkEnd);
