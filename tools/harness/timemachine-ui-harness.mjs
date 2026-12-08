@@ -214,7 +214,7 @@ ck("TM html: panel + both doors exist with " +
    html.includes('aria-label="Revision timeline"') &&
    html.includes('aria-label="Close time machine"'));
 ck("TM web: tmPanel joined the a11y focus keeper",
-   src.includes('"sshPanel", "tmPanel"]'));
+   src.includes('"tmPanel", "rootsPanel"]'));
 
 /* ---------- server pins (desktop) ---------- */
 ck("TM server.py: log?path= follows renames and " +

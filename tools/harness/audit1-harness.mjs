@@ -47,8 +47,9 @@ ck("A1 gate: both methods gated, join exempt + limited",
    py.includes('path == "/api/pair/join"') &&
    py.includes("PAIR_MAX_FAILS = 5"));
 ck("A2 safe_path: resolve-then-contain on both servers",
-   py.includes("p = (WORKSPACE / rel).resolve()") &&
-   py.includes("WORKSPACE not in p.parents") &&
+   py.includes("p = (base / rel).resolve()") &&
+   py.includes("base not in p.parents") &&
+   py.includes("return safe_path_in(WORKSPACE, rel)") &&
    java.includes("getCanonicalFile()") &&
    java.includes("PathCheck.inside(root, f)"));
 ck("A3 toolrun: fixed verbs only, paths absolute via safe_path",

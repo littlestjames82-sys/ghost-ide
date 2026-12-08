@@ -18,7 +18,7 @@ ck("I1 ahead/behind parsed on both servers, shown in panel",
    java.includes("headerCount(ln, \"ahead \")") &&
    src.includes('" ↑" + d.ahead'));
 ck("I2 folder rows count descendant files",
-   src.includes('x.path.startsWith(f.path + "/")') &&
+   src.includes("const kids = files.filter((x) =>") &&
    src.includes('" (" + kids + ")"'));
 ck("I3 selection word count joins the status bar",
    src.includes("selWords") &&

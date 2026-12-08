@@ -4559,66 +4559,117 @@ async function loadFiles() {
   const r = await fetch("/api/files");
   const d = await r.json();
   watchObserve(d.files || []);
+  /* v3.62.0: extra roots list beside the primary. Each
+     extra root's entries are qualified ("<id>::<rel>")
+     before rendering, so every downstream consumer
+     (tabs, menus, open) sees one identity per file. */
+  await ensureRoots();
+  const lists = [{ root: rootById("primary"),
+                   files: d.files || [] }];
+  for (const root of rootsState) {
+    if (root.primary) continue;
+    let files = [];
+    try {
+      const rr = await fetch("/api/files?root=" +
+        encodeURIComponent(root.id));
+      const dd = await rr.json();
+      files = dd.files || [];
+    } catch (e) { files = []; }
+    lists.push({ root, files });
+  }
+  renderFileTree(lists);
+  refreshGit();
+}
+
+function renderFileTree(lists) {
   const tree = $("fileTree");
   tree.innerHTML = "";
-  for (const f of treeOrder(d.files)) {
-    if (fileFilterText) {
-      /* Filter mode (Phase 10): matching files only, flat. */
-      if (f.type !== "file") continue;
-      if (!f.path.toLowerCase().includes(fileFilterText)) continue;
-    } else if (isHiddenByCollapse(f.path)) continue;
-    const row = document.createElement("div");
-    row.className = "fileRow";
-    const el = document.createElement("div");
-    const depth = f.path.split("/").length - 1;
-    el.style.paddingLeft = (6 + depth * 14) + "px";
-    el.className = f.type;
-    const baseName = f.path.split("/").pop();
-    if (f.type === "dir") {
-      const closed = collapsedDirs.has(f.path);
-      /* Cycle 4 I2: how many files live under this
-         folder (counted from the full list the server
-         already sent - no extra fetch). */
-      const kids = (d.files || []).filter((x) =>
-        x.type === "file" &&
-        x.path.startsWith(f.path + "/")).length;
-      el.textContent = (closed ? "▸ 📁 " : "▾ 📂 ") + baseName +
-        (kids ? " (" + kids + ")" : "");
-      el.onclick = () => {
-        if (closed) collapsedDirs.delete(f.path);
-        else collapsedDirs.add(f.path);
-        saveCollapsed();
+  const grouped = lists.length > 1;
+  for (const { root, files } of lists) {
+    const rid = root ? root.id : "primary";
+    if (grouped) {
+      const hrow = document.createElement("div");
+      hrow.className = "fileRow";
+      const hel = document.createElement("div");
+      hel.className = "rootHead";
+      const closedRoot = collapsedRoots.has(rid);
+      hel.textContent = (closedRoot ? "▸ " : "▾ ") + "📂 " +
+        (root ? root.name : rid) +
+        (root && root.primary ? " · primary root" : "") +
+        (root && root.missing ? " · folder missing" : "");
+      hel.title = root ? (root.path || "") : "";
+      hel.onclick = () => {
+        if (closedRoot) collapsedRoots.delete(rid);
+        else collapsedRoots.add(rid);
         loadFiles();
       };
-    } else {
-      el.textContent = fileIcon(f.path) + " " + baseName;
-      /* Cycle 2 I18: a dot marks files the watcher saw
-         change on disk until they are opened. */
-      if (watchChanged.has(f.path))
-        el.textContent += " ●";
-      if (gitDirtyPaths.has(f.path))
-        el.textContent += " ◆";
-      if (f.path === currentFile) el.classList.add("active");
-      el.onclick = () => openFile(f.path);
+      hrow.appendChild(hel);
+      tree.appendChild(hrow);
+      if (closedRoot && !fileFilterText) continue;
     }
-    const menu = document.createElement("button");
-    menu.className = "fileMenuBtn";
-    menu.textContent = "⋯";
-    menu.title = "Rename or delete";
-    menu.setAttribute("aria-label",
-      "File options for " + f.path);
-    menu.onclick = (e) => { e.stopPropagation(); showFileMenu(f, e); };
-    /* v3.43.0: right-click a tree row opens the same
-       per-file menu the ... button opens. */
-    el.oncontextmenu = (e) => {
-      e.preventDefault();
-      showFileMenu(f, e);
-    };
-    row.appendChild(el);
-    row.appendChild(menu);
-    tree.appendChild(row);
+    for (const raw of treeOrder(files)) {
+      const f = rid === "primary" ? raw
+        : Object.assign({}, raw,
+            { path: mrQualify(rid, raw.path) });
+      if (fileFilterText) {
+        /* Filter mode (Phase 10): matching files only, flat. */
+        if (f.type !== "file") continue;
+        if (!f.path.toLowerCase().includes(fileFilterText)) continue;
+      } else if (isHiddenByCollapse(f.path)) continue;
+      const row = document.createElement("div");
+      row.className = "fileRow";
+      const el = document.createElement("div");
+      const depth = pathParts(f.path).rel.split("/").length - 1;
+      el.style.paddingLeft = (6 + depth * 14) + "px";
+      el.className = f.type;
+      const baseName = f.path.split("/").pop();
+      if (f.type === "dir") {
+        const closed = collapsedDirs.has(f.path);
+        /* Cycle 4 I2: how many files live under this
+           folder (counted from the full list the server
+           already sent - no extra fetch). */
+        const kids = files.filter((x) =>
+          x.type === "file" &&
+          (rid === "primary" ? x.path
+            : mrQualify(rid, x.path)).startsWith(
+              f.path + "/")).length;
+        el.textContent = (closed ? "▸ 📁 " : "▾ 📂 ") + baseName +
+          (kids ? " (" + kids + ")" : "");
+        el.onclick = () => {
+          if (closed) collapsedDirs.delete(f.path);
+          else collapsedDirs.add(f.path);
+          saveCollapsed();
+          loadFiles();
+        };
+      } else {
+        el.textContent = fileIcon(f.path) + " " + baseName;
+        /* Cycle 2 I18: a dot marks files the watcher saw
+           change on disk until they are opened. */
+        if (watchChanged.has(f.path))
+          el.textContent += " ●";
+        if (gitDirtyPaths.has(f.path))
+          el.textContent += " ◆";
+        if (f.path === currentFile) el.classList.add("active");
+        el.onclick = () => openFile(f.path);
+      }
+      const menu = document.createElement("button");
+      menu.className = "fileMenuBtn";
+      menu.textContent = "⋯";
+      menu.title = "Rename or delete";
+      menu.setAttribute("aria-label",
+        "File options for " + f.path);
+      menu.onclick = (e) => { e.stopPropagation(); showFileMenu(f, e); };
+      /* v3.43.0: right-click a tree row opens the same
+         per-file menu the ... button opens. */
+      el.oncontextmenu = (e) => {
+        e.preventDefault();
+        showFileMenu(f, e);
+      };
+      row.appendChild(el);
+      row.appendChild(menu);
+      tree.appendChild(row);
+    }
   }
-  refreshGit();
 }
 
 /* Per-file menu: rename/move + delete (Phase 1.5). */
@@ -4641,11 +4692,23 @@ $("menuRename").onclick = async () => {
   $("fileMenu").classList.add("hidden");
   if (!menuTarget) return;
   if (menuTarget.path === splitFile) closeSplit();
-  const to = prompt("Rename / move to:", menuTarget.path);
-  if (!to || to === menuTarget.path) return;
+  /* v3.62.0: rename stays inside the file's root - the
+     prompt shows the path within its root, and the tab
+     identity is re-qualified afterwards. */
+  const parts = pathParts(menuTarget.path);
+  const toRel = prompt(
+    "Rename / move to (within the " +
+    (parts.qualified
+      ? "“" + (rootById(parts.root) || {}).name + "” root"
+      : "primary root") + "):",
+    parts.rel);
+  if (!toRel || toRel === parts.rel) return;
+  const to = mrQualify(parts.root, toRel);
   const r = await fetch("/api/file/rename", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ from: menuTarget.path, to }) });
+    body: JSON.stringify(parts.qualified
+      ? { from: parts.rel, to: toRel, root: parts.root }
+      : { from: menuTarget.path, to }) });
   const d = await r.json();
   if (d.error) { alert(d.error); return; }
   if (currentFile === menuTarget.path) {
@@ -4675,9 +4738,13 @@ $("menuDelete").onclick = async () => {
   const what = menuTarget.type === "dir"
     ? "folder and everything in it" : "file";
   if (!confirm("Delete this " + what + "?\n" + menuTarget.path)) return;
+  /* v3.62.0: delete inside the file's own root. */
+  const delParts = pathParts(menuTarget.path);
   const r = await fetch("/api/file/delete", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: menuTarget.path }) });
+    body: JSON.stringify(delParts.qualified
+      ? { path: delParts.rel, root: delParts.root }
+      : { path: menuTarget.path }) });
   const d = await r.json();
   if (d.error) { alert(d.error); return; }
   if (currentFile === menuTarget.path) {
@@ -4871,7 +4938,10 @@ async function openFile(path, skipGuard) {
     openMegaViewer(path, mst.total);
     return;
   }
-  const r = await fetch("/api/file?path=" + encodeURIComponent(path));
+  /* v3.62.0: a qualified path (extra root) fetches with
+     its root field; a primary path builds the historic
+     URL unchanged. */
+  const r = await fetch(fileGetUrl(path));
   const d = await r.json();
   if (d.error) { alert(d.error); return; }
   if (!skipGuard && d.content && isLargeFileSize(d.content.length) &&
@@ -4913,8 +4983,7 @@ let megaView = null;
 
 async function megaStat(path) {
   try {
-    const r = await fetch("/api/file/chunk?path=" +
-      encodeURIComponent(path) + "&offset=0&length=0");
+    const r = await fetch(fileChunkUrl(path, 0, 0));
     const d = await r.json();
     return d && !d.error && typeof d.total === "number"
       ? d : null;
@@ -4926,9 +4995,8 @@ async function megaLoad(offset, pushHistory) {
   const path = megaView.path;
   let d;
   try {
-    const r = await fetch("/api/file/chunk?path=" +
-      encodeURIComponent(path) + "&offset=" + offset +
-      "&length=" + MEGA_CHUNK_SIZE);
+    const r = await fetch(fileChunkUrl(path, offset,
+      MEGA_CHUNK_SIZE));
     d = await r.json();
   } catch (e) { d = { error: "chunk read failed" }; }
   if (!megaView || megaView.path !== path) return;
@@ -5236,6 +5304,11 @@ async function lspOpenFile(path, content) {
      the server refuses /api/lsp/* on SSH workspaces;
      don't even ask. */
   if (wsRemote) return;
+  /* v3.62.0: language servers are rooted at the
+     primary workspace - a file from an extra root is
+     never sent (its qualified identity is not a path
+     the server could resolve there). */
+  if (isQualifiedPath(path)) return;
   if (!lspEnabled() || !lspLangFor(path) ||
       lspOpenPaths.has(path)) return;
   /* v3.28: Large File Mode - no LSP didOpen for a
@@ -5493,11 +5566,19 @@ async function saveFile() {
     }
   }
   if (await pairGuardSave()) return;
+  /* v3.62.0: a file from an extra root saves into that
+     root - the body carries the plain relpath plus the
+     root field; a primary file's body is unchanged. */
+  const saveParts = pathParts(currentFile);
   await fetch("/api/file", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      path: currentFile, content: view.state.doc.toString() }),
+    body: JSON.stringify(saveParts.qualified
+      ? { path: saveParts.rel,
+          content: view.state.doc.toString(),
+          root: saveParts.root }
+      : { path: currentFile,
+          content: view.state.doc.toString() }),
   });
   pairNoteSaved();
   actRecord("edit", { f: currentFile });
@@ -5509,10 +5590,15 @@ async function saveFile() {
   setSaveState("saved ✓ " + new Date().toLocaleTimeString());
   refreshDiagnostics();
   if (settings.formatOnSave) {
-    const d = await postJson("/api/format", { path: currentFile });
+    /* v3.62.0: the server formatter is rooted at the
+       primary workspace - an extra-root file goes
+       straight to the built-in formatter below (the
+       same path the phone always takes). */
+    const d = saveParts.qualified
+      ? { formatted: false }
+      : await postJson("/api/format", { path: currentFile });
     if (d.formatted) {
-      const r = await fetch("/api/file?path=" +
-        encodeURIComponent(currentFile));
+      const r = await fetch(fileGetUrl(currentFile));
       const fd = await r.json();
       if (!fd.error && fd.content !== view.state.doc.toString()) {
         const pos = Math.min(view.state.selection.main.head,
@@ -5556,8 +5642,10 @@ async function saveFile() {
         await fetch("/api/file", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            path: currentFile, content: res.text }),
+          body: JSON.stringify(saveParts.qualified
+            ? { path: saveParts.rel, content: res.text,
+                root: saveParts.root }
+            : { path: currentFile, content: res.text }),
         });
         dirty = false;
         tabDirty.set(currentFile, false);
@@ -10658,6 +10746,18 @@ async function refreshGit() {
   refreshGhRemote();
   const box = $("gitChanges");
   if (!box) return;
+  /* v3.62.0: git (like run, the agent, checkpoints and
+     backups) works on the primary root only - label the
+     scope whenever extra roots exist, so a clean panel
+     is never misread as covering them. */
+  const scopeEl = $("gitRootScope");
+  if (scopeEl) {
+    scopeEl.textContent = extraRootIds().length
+      ? "Scope: primary root “" + primaryRootName() +
+        "” only - git, run, agent, checkpoints and " +
+        "backups do not cover the other roots."
+      : "";
+  }
   if (wsRemote) {
     /* v3.51.0: git is local-only; say so in the panel
        instead of asking the server (it refuses too). */
@@ -12617,12 +12717,254 @@ let wsRecents = JSON.parse(
 /* v3.51.0: true while the open workspace is an SSH
    remote folder; local-only features check this and
    refuse with SSH_REFUSAL (the server refuses too). */
+/*@@MULTIROOT@@*/
+/* v3.62.0 Multi-root workspaces - the pure half.
+   A workspace keeps ONE primary root: git, run, the
+   agent, checkpoints, backups, preview and language
+   features operate on it, exactly as they always have.
+   Extra roots are named folders registered with the
+   server; their files join the tree, the editor and
+   find-in-project through the file APIs only.
+
+   A file in an extra root carries a QUALIFIED identity
+   in the web layer: "<rootId>::<relpath>" (the root id
+   is server-issued, "r2", "r3", ...). The qualification
+   is a web-layer identity only - the choke points that
+   talk to the server (openFile, saveFile, the chunk
+   reader, the tree menu) split it back into a plain
+   relpath plus a "root" request field, so the server
+   never sees the "::" form, and a primary-root path is
+   never qualified (every existing flow is untouched).
+   mrSplit only treats a path as qualified when the id
+   is well-formed AND currently registered, so a primary
+   file whose name merely looks qualified stays a
+   primary file. */
+const MR_ID_RE = /^r[2-9][0-9]*$/;
+const MR_SEP = "::";
+function mrQualify(rootId, rel) {
+  if (!rootId || rootId === "primary") return rel;
+  return rootId + MR_SEP + rel;
+}
+function mrSplit(path, extraIds) {
+  if (typeof path === "string") {
+    const i = path.indexOf(MR_SEP);
+    if (i > 0) {
+      const id = path.slice(0, i);
+      if (MR_ID_RE.test(id) && extraIds &&
+          extraIds.indexOf(id) >= 0)
+        return { root: id,
+                 rel: path.slice(i + MR_SEP.length),
+                 qualified: true };
+    }
+  }
+  return { root: "primary", rel: path, qualified: false };
+}
+function mrGroupMatches(matches) {
+  /* Group find-in-project matches by root, preserving
+     first-seen root order (the server scans primary
+     first) and match order inside a group. */
+  const groups = [];
+  const byRoot = new Map();
+  for (const m of matches || []) {
+    const rid = m.root || "primary";
+    if (!byRoot.has(rid)) {
+      const g = { root: rid,
+                  rootName: m.rootName || null,
+                  matches: [] };
+      byRoot.set(rid, g);
+      groups.push(g);
+    }
+    byRoot.get(rid).matches.push(m);
+  }
+  return groups;
+}
+try { window.__ghostMultiRoot = {
+  MR_ID_RE, MR_SEP, mrQualify, mrSplit, mrGroupMatches };
+} catch (e) {}
+/*@@MULTIROOT-END@@*/
+
+/* v3.62.0 glue: the root set the server reported (via
+   GET /api/workspace), primary first. Empty until the
+   first refresh; the tree treats that as primary-only,
+   which is also the SSH shape (a remote workspace is a
+   single root and reports no roots field). */
+let rootsState = [];
+let rootsLoaded = false;
+const collapsedRoots = new Set();
+function extraRootIds() {
+  return rootsState.filter((r) => !r.primary)
+    .map((r) => r.id);
+}
+function rootById(id) {
+  return rootsState.find((r) => r.id === id) || null;
+}
+function primaryRootName() {
+  const p = rootById("primary");
+  return p ? p.name : "primary root";
+}
+function pathParts(path) {
+  return mrSplit(path, extraRootIds());
+}
+function isQualifiedPath(path) {
+  return pathParts(path).qualified;
+}
+function applyRoots(list) {
+  if (!Array.isArray(list)) return;
+  rootsState = list;
+  rootsLoaded = true;
+}
+async function ensureRoots() {
+  if (rootsLoaded) return;
+  try {
+    const r = await fetch("/api/workspace");
+    const d = await r.json();
+    if (d.roots) applyRoots(d.roots);
+    else rootsLoaded = true;
+  } catch (e) { rootsLoaded = true; }
+}
+function fileGetUrl(path) {
+  const p = pathParts(path);
+  let u = "/api/file?path=" + encodeURIComponent(p.rel);
+  if (p.qualified)
+    u += "&root=" + encodeURIComponent(p.root);
+  return u;
+}
+function fileChunkUrl(path, offset, length) {
+  const p = pathParts(path);
+  let u = "/api/file/chunk?path=" +
+    encodeURIComponent(p.rel) + "&offset=" + offset +
+    "&length=" + length;
+  if (p.qualified)
+    u += "&root=" + encodeURIComponent(p.root);
+  return u;
+}
+
+/* The Roots panel: list, add, remove, new-file-in-root.
+   Rendering is DOM calls only (the raw-HTML census is
+   pinned) and every string the user sees about scope is
+   the panel's own copy in index.html. */
+function openRootsPanel() {
+  renderRootsPanel();
+  $("rootsPanel").classList.remove("hidden");
+}
+function closeRootsPanel() {
+  $("rootsPanel").classList.add("hidden");
+}
+function rootsShowError(msg) {
+  const e = $("rootsError");
+  if (!msg) { e.classList.add("hidden"); e.textContent = ""; return; }
+  e.textContent = msg;
+  e.classList.remove("hidden");
+}
+function renderRootsPanel() {
+  const list = $("rootsList");
+  while (list.firstChild) list.removeChild(list.firstChild);
+  const onPhone = !!wsRemote ||
+    (rootById("primary") || {}).path === "on-device";
+  $("rootPathRow").classList.toggle("hidden", onPhone);
+  $("rootPhoneNote").classList.toggle("hidden", !onPhone);
+  for (const root of rootsState) {
+    const row = document.createElement("div");
+    row.className = "rootRow";
+    const head = document.createElement("div");
+    head.textContent = "📂 " + root.name +
+      (root.primary ? " · primary root" : "") +
+      (root.missing ? " · folder missing" : "");
+    row.appendChild(head);
+    const sub = document.createElement("div");
+    sub.className = "dim";
+    sub.textContent = root.path || "";
+    row.appendChild(sub);
+    if (!root.primary) {
+      const acts = document.createElement("div");
+      acts.className = "row";
+      const nf = document.createElement("button");
+      nf.textContent = "New file…";
+      nf.setAttribute("aria-label",
+        "New file in root " + root.name);
+      nf.onclick = () => rootsNewFile(root);
+      acts.appendChild(nf);
+      const rm = document.createElement("button");
+      rm.textContent = "Remove root";
+      rm.setAttribute("aria-label",
+        "Remove root " + root.name);
+      rm.onclick = () => rootsRemove(root);
+      acts.appendChild(rm);
+      row.appendChild(acts);
+    }
+    list.appendChild(row);
+  }
+  if (!rootsState.length) {
+    const d = document.createElement("div");
+    d.className = "dim";
+    d.textContent = "Roots unavailable in this workspace.";
+    list.appendChild(d);
+  }
+}
+async function rootsNewFile(root) {
+  const name = prompt(
+    "New file in “" + root.name + "” " +
+    "(folders are created as needed):", "notes.txt");
+  if (!name) return;
+  const d = await postJson("/api/file",
+    { path: name, content: "", root: root.id });
+  if (d.error) { rootsShowError(d.error); return; }
+  rootsShowError("");
+  await loadFiles();
+  openFile(mrQualify(root.id, name));
+}
+async function rootsRemove(root) {
+  if (!confirm("Remove the “" + root.name + "” root?\n" +
+      "The folder and its files are NOT deleted - the " +
+      "workspace just stops showing this root."))
+    return;
+  /* Close this root's tabs first; a declined dirty-tab
+     close aborts the removal, so no tab is stranded
+     pointing at an unregistered root. */
+  for (const p of tabOrder.slice()) {
+    if (pathParts(p).root === root.id) closeTab(p);
+  }
+  if (tabOrder.some((p) => pathParts(p).root === root.id)) {
+    rootsShowError("Close that root's open files first.");
+    return;
+  }
+  const d = await postJson("/api/workspace",
+    { rootsAction: "remove", id: root.id });
+  if (d.error) { rootsShowError(d.error); return; }
+  rootsShowError("");
+  if (d.roots) applyRoots(d.roots);
+  renderRootsPanel();
+  loadFiles();
+}
+$("rootsClose").onclick = closeRootsPanel;
+$("rootsDoneBtn").onclick = closeRootsPanel;
+$("rootAddBtn").onclick = async () => {
+  const name = $("rootName").value.trim();
+  const onPhone = (rootById("primary") || {}).path ===
+    "on-device";
+  const body = { rootsAction: "add", name };
+  if (!onPhone) body.path = $("rootPath").value.trim();
+  const d = await postJson("/api/workspace", body);
+  if (d.error) { rootsShowError(d.error); return; }
+  rootsShowError("");
+  $("rootName").value = "";
+  $("rootPath").value = "";
+  if (d.roots) applyRoots(d.roots);
+  renderRootsPanel();
+  loadFiles();
+};
+
 let wsRemote = false;
 let wsRemoteInfo = null;
 async function refreshWsLabel() {
   try {
     const r = await fetch("/api/workspace");
     const d = await r.json();
+    /* v3.62.0: the root set rides this response. An SSH
+       workspace returns no roots field - it is a single
+       remote root, so any local root set is dropped. */
+    if (d.roots) applyRoots(d.roots);
+    else if (d.remote) { rootsState = []; rootsLoaded = true; }
     $("wsPath").textContent = "📂 " + (d.workspace || "");
     $("wsPath").title = d.workspace || "";
     wsRemote = !!d.remote;
@@ -12665,6 +13007,17 @@ $("wsBtn").onclick = async () => {
     openSshPanel(isSshLabel(cur) ? cur : null);
   };
   m.appendChild(sshBtn);
+  /* v3.62.0: multi-root management (a remote workspace
+     is a single root, so the entry hides there). */
+  if (!wsRemote) {
+    const rootsBtn = document.createElement("button");
+    rootsBtn.textContent = "Workspace roots…";
+    rootsBtn.onclick = () => {
+      m.classList.add("hidden");
+      openRootsPanel();
+    };
+    m.appendChild(rootsBtn);
+  }
   if (wsRemote) {
     const disc = document.createElement("button");
     disc.textContent = "Disconnect SSH";
@@ -12728,6 +13081,12 @@ async function switchWorkspace(p, quiet) {
 /* v3.51.0: the shared post-switch reset, used by local
    switches and by SSH connect/disconnect alike. */
 function finishWorkspaceSwitch(label) {
+  /* v3.62.0: the root set belongs to the workspace -
+     drop the old one; refreshWsLabel reloads the new
+     workspace's roots (none, for an SSH workspace). */
+  rootsState = [];
+  rootsLoaded = false;
+  collapsedRoots.clear();
   wsRecents = [label,
     ...wsRecents.filter((x) => x !== label)].slice(0, 6);
   localStorage.setItem("ghostide-recent-workspaces",
@@ -13450,15 +13809,22 @@ let astMatches = [];
 function astUpdateLangNote() {
   const el = $("findAstLang");
   if (!el) return;
+  /* v3.62.0: structural project scope reads the
+     primary root's listing only - say so when extra
+     roots exist (text Find above searches them all). */
+  const rootNote = extraRootIds().length
+    ? " Project scope covers the primary root (“" +
+      primaryRootName() + "”) only."
+    : "";
   if (!currentFile) {
     el.textContent = "Structural search parses with " +
       "the real Lezer grammars: JavaScript / " +
       "TypeScript and Python. Open a file, or search " +
-      "the whole project.";
+      "the whole project." + rootNote;
     return;
   }
   const info = astLangForPath(currentFile);
-  el.textContent = info.ok
+  el.textContent = (info.ok
     ? "Structural: this file is " + info.label +
       " - the pattern is parsed as " + info.label +
       " and matched against the parse tree (comments " +
@@ -13466,7 +13832,7 @@ function astUpdateLangNote() {
     : "Structural search is not available for " +
       info.label + " yet - this file is skipped; " +
       "project scope still searches JS/TS and Python " +
-      "files.";
+      "files.") + rootNote;
 }
 async function astCollectFiles(scope) {
   if (scope === "current") {
@@ -13703,24 +14069,33 @@ $("findGo").onclick = async () => {
   const box = $("findResults");
   if (!q) return;
   box.textContent = "searching…";
+  /* v3.62.0: with extra roots registered, text search
+     runs across ALL roots; the server tags each match
+     with its root and the results group by root, then
+     by file. A match's path becomes its qualified
+     identity, so open + Prev/Next land in the right
+     root. With no extra roots the request and the
+     rendering are exactly the historic ones. */
+  const multi = extraRootIds().length > 0;
   const d = await postJson("/api/search",
-    Object.assign({ query: q }, findOpts()));
+    Object.assign({ query: q }, findOpts(),
+      multi ? { roots: "all" } : {}));
   if (d.error) { box.textContent = d.error; return; }
-  findMatches = d.matches || [];
+  findMatches = (d.matches || []).map((m) =>
+    m.root && m.root !== "primary"
+      ? Object.assign({}, m,
+          { path: mrQualify(m.root, m.path) })
+      : m);
   findIdx = -1;
   box.innerHTML = "";
-  if (!d.matches.length) { box.textContent = "No matches."; return; }
+  if (!findMatches.length) { box.textContent = "No matches."; return; }
   /* Cycle 4 I8: group by file under a counted header -
      the flat list hid which files carry the matches. */
-  const byFile = new Map();
-  for (const m of d.matches) {
-    if (!byFile.has(m.path)) byFile.set(m.path, []);
-    byFile.get(m.path).push(m);
-  }
-  for (const [path, ms] of byFile) {
+  const renderFileGroup = (path, ms) => {
     const head = document.createElement("div");
     head.className = "findRow";
-    head.textContent = "📄 " + path + " (" + ms.length + ")";
+    head.textContent = "📄 " + pathParts(path).rel +
+      " (" + ms.length + ")";
     head.onclick = () => openFile(path);
     box.appendChild(head);
     for (const m of ms) {
@@ -13734,6 +14109,32 @@ $("findGo").onclick = async () => {
       };
       box.appendChild(row);
     }
+  };
+  if (multi) {
+    for (const g of mrGroupMatches(findMatches)) {
+      const rh = document.createElement("div");
+      rh.className = "findRow rootGroup";
+      const rt = rootById(g.root);
+      rh.textContent = "📂 " +
+        (g.rootName || (rt ? rt.name : g.root)) +
+        (g.root === "primary" ? " · primary root" : "");
+      box.appendChild(rh);
+      const byFile = new Map();
+      for (const m of g.matches) {
+        if (!byFile.has(m.path)) byFile.set(m.path, []);
+        byFile.get(m.path).push(m);
+      }
+      for (const [path, ms] of byFile)
+        renderFileGroup(path, ms);
+    }
+  } else {
+    const byFile = new Map();
+    for (const m of findMatches) {
+      if (!byFile.has(m.path)) byFile.set(m.path, []);
+      byFile.get(m.path).push(m);
+    }
+    for (const [path, ms] of byFile)
+      renderFileGroup(path, ms);
   }
   if (d.truncated) {
     const n = document.createElement("div");
@@ -24851,6 +25252,14 @@ async function runAgent(task, opts) {
     addMsg("SYSTEM", "🌳 " +
       treeChkptSkippedNote(treeCkpt) +
       " - this run has no tree checkpoint.");
+  /* v3.62.0: the agent works on the primary root -
+     say so at the start of the run when extra roots
+     exist, so nobody expects it to touch them. */
+  if (extraRootIds().length)
+    addMsg("SYSTEM", "🗂 This run works on the primary " +
+      "root (“" + primaryRootName() + "”) only - the " +
+      "other roots in this workspace are not read or " +
+      "changed by the agent.");
   const runOriginals = {};
   const runSkipped = [];
   const runApprovals = [];
@@ -26192,6 +26601,13 @@ async function runPlan(task) {
     addMsg("SYSTEM", "🌳 " +
       treeChkptSkippedNote(planTreeCkpt) +
       " - this run has no tree checkpoint.");
+  /* v3.62.0: plan runs are primary-root too (see
+     runAgent's note). */
+  if (extraRootIds().length)
+    addMsg("SYSTEM", "🗂 This run works on the primary " +
+      "root (“" + primaryRootName() + "”) only - the " +
+      "other roots in this workspace are not read or " +
+      "changed by the agent.");
   let planPath = "";
   let todos = [];
   addMsg("YOU", "📝 Plan: " + task);
@@ -30358,7 +30774,7 @@ const A11Y_PANELS = [
   "quickPanel", "todoPanel", "snipPanel",
   "previewPanel", "tasksPanel", "supervisionPanel",
   "pluginPanel", "utilsPanel", "releasePanel",
-  "sshPanel", "tmPanel"];
+  "sshPanel", "tmPanel", "rootsPanel"];
 const A11Y_ROW_CLASSES = [
   "findRow", "todoRow", "taskRow", "snipRow",
   "ctxRow", "ctxTile", "assetCard"];

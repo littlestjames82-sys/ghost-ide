@@ -15,7 +15,7 @@ let passed = 0, failed = 0;
 const ck = (n, c) => { console.log((c ? "PASS " : "FAIL ") + n); c ? passed++ : failed++; };
 
 ck("I11 desktop save is snapshot + temp + replace",
-   py.includes("snapshot_history(p, data.get(\"content\", \"\"))") &&
+   py.includes("snapshot_history(p, data.get(\"content\", \"\"), base)") &&
    py.includes("os.replace(tmp, p)"));
 ck("I11 phone writeFile is temp + atomic move",
    java.includes(".tmp-ghostide") &&

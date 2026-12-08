@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.61.0"
+APP_VERSION = "3.62.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -1525,14 +1525,196 @@ def start_model():
 
 def safe_path(rel):
     """Resolve a workspace-relative path, refusing escapes."""
+    return safe_path_in(WORKSPACE, rel)
+
+
+def safe_path_in(base, rel):
+    """Resolve a path relative to base (a workspace root),
+    refusing escapes. safe_path() is this with the primary
+    root; v3.62 multi-root file APIs resolve against the
+    NAMED root's base instead - the containment rule is
+    identical, only the base changes, so a file operation
+    can never escape the root it was addressed to."""
     # R14: C0 controls and DEL are never legitimate
     # in a workspace path; refuse before resolution.
     if any(ord(c) < 32 or ord(c) == 127 for c in rel):
         raise ValueError("control characters in path")
-    p = (WORKSPACE / rel).resolve()
-    if p != WORKSPACE and WORKSPACE not in p.parents:
+    base = Path(base).resolve()
+    p = (base / rel).resolve()
+    if p != base and base not in p.parents:
         raise ValueError("path escapes workspace")
     return p
+
+
+# ---------------- v3.62: multi-root workspaces ----------------
+# A workspace is still ONE primary root (WORKSPACE above):
+# git, run, the agent, checkpoints, backups, preview and
+# every other subsystem keep operating on it, exactly as
+# before, and their surfaces label that scope in the UI.
+# What v3.62 adds is NAMED EXTRA ROOTS - other folders the
+# file tree shows beside the primary, whose files can be
+# browsed, opened, edited and saved through the file APIs
+# (list / read / write / chunk / dir / delete / rename)
+# when the request names the root, and which find-in-
+# project searches across. Nothing else reaches into an
+# extra root.
+#
+# The registry lives in the app-data area (DATA_DIR /
+# roots.json), keyed by the primary workspace's absolute
+# path, so it restores when the workspace is reopened and
+# never appears inside any project's file tree or sync
+# set. Root management rides the existing /api/workspace
+# route (a "rootsAction" field) - no new route paths.
+# Adding or removing a root is decided on the host
+# (loopback only, the /api/trust precedent): a paired
+# guest must not point the host's file APIs at new
+# folders. An extra root may not be the primary itself,
+# may not sit inside the primary, and may not contain it
+# (nested roots would double-list files and blur which
+# root a path belongs to); two roots may not share a
+# folder.
+ROOT_PRIMARY_ID = "primary"
+_ROOT_ID_RE = _agent_run_re.compile(r"^r[0-9]+$")
+import threading as _roots_threading
+_ROOTS_LOCK = _roots_threading.Lock()
+
+
+def _roots_file():
+    return DATA_DIR / "roots.json"
+
+
+def _roots_load():
+    try:
+        d = json.loads(_roots_file().read_text())
+        if isinstance(d, dict):
+            return d
+    except Exception:
+        pass
+    return {}
+
+
+def _roots_save(store):
+    f = _roots_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(store, indent=1))
+    os.replace(tmp, f)
+
+
+def extra_roots():
+    """The registered extra roots for the CURRENT primary
+    workspace: [{id, name, path}] with paths resolved.
+    Entries whose folder has vanished are kept (the UI
+    shows them as missing rather than silently dropping a
+    root the user registered)."""
+    store = _roots_load()
+    out = []
+    for e in store.get(str(WORKSPACE), []):
+        if not isinstance(e, dict):
+            continue
+        rid = str(e.get("id", ""))
+        if not _ROOT_ID_RE.match(rid):
+            continue
+        out.append({"id": rid,
+                    "name": str(e.get("name", rid)),
+                    "path": str(e.get("path", ""))})
+    return out
+
+
+def roots_public():
+    """The root list the client renders: the primary root
+    first (id "primary"), then the extra roots."""
+    out = [{"id": ROOT_PRIMARY_ID,
+            "name": WORKSPACE.name or str(WORKSPACE),
+            "path": str(WORKSPACE), "primary": True}]
+    for e in extra_roots():
+        p = Path(e["path"])
+        out.append({"id": e["id"], "name": e["name"],
+                    "path": e["path"], "primary": False,
+                    "missing": not p.is_dir()})
+    return out
+
+
+def resolve_root(root_id):
+    """The base Path for a root id from a file-API
+    request. Absent / "primary" -> the primary workspace.
+    An unknown id is an error, never a silent fall-back
+    to the primary (a wrong-root write must not land in
+    the primary by accident)."""
+    if root_id is None or root_id == "" \
+            or root_id == ROOT_PRIMARY_ID:
+        return WORKSPACE
+    for e in extra_roots():
+        if e["id"] == root_id:
+            p = Path(e["path"])
+            if not p.is_dir():
+                raise ValueError(
+                    "root folder is missing: " + e["path"])
+            return p.resolve()
+    raise ValueError("unknown root: " + str(root_id))
+
+
+def _root_base_for(data_or_qs, key="root"):
+    """resolve_root() over a request field (POST body dict
+    or parsed query dict)."""
+    if isinstance(data_or_qs, dict):
+        v = data_or_qs.get(key)
+        if isinstance(v, list):
+            v = v[0] if v else None
+        return resolve_root(v)
+    return WORKSPACE
+
+
+def roots_add(name, path):
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("a root needs a name")
+    if len(name) > 60:
+        raise ValueError("root name too long (60 max)")
+    p = Path(str(path or "")).expanduser().resolve()
+    if not p.is_dir():
+        raise ValueError("not a folder: " + str(path))
+    if p == WORKSPACE:
+        raise ValueError(
+            "that folder is the primary root already")
+    if WORKSPACE in p.parents or p in WORKSPACE.parents:
+        raise ValueError(
+            "roots may not nest inside each other or the "
+            "primary root")
+    with _ROOTS_LOCK:
+        store = _roots_load()
+        entries = [e for e in store.get(str(WORKSPACE), [])
+                   if isinstance(e, dict)]
+        for e in entries:
+            if Path(str(e.get("path", ""))).resolve() == p:
+                raise ValueError(
+                    "that folder is already a root")
+        used = {str(e.get("id", "")) for e in entries}
+        n = 2
+        while "r" + str(n) in used:
+            n += 1
+        rid = "r" + str(n)
+        entries.append({"id": rid, "name": name,
+                        "path": str(p)})
+        store[str(WORKSPACE)] = entries
+        _roots_save(store)
+    return roots_public()
+
+
+def roots_remove(root_id):
+    if root_id == ROOT_PRIMARY_ID:
+        raise ValueError("the primary root cannot be removed")
+    with _ROOTS_LOCK:
+        store = _roots_load()
+        entries = [e for e in store.get(str(WORKSPACE), [])
+                   if isinstance(e, dict)]
+        kept = [e for e in entries
+                if str(e.get("id", "")) != root_id]
+        if len(kept) == len(entries):
+            raise ValueError("unknown root: " + str(root_id))
+        store[str(WORKSPACE)] = kept
+        _roots_save(store)
+    return roots_public()
 
 
 # ---------------- v3.52: agent tree checkpoints ----------------
@@ -3178,11 +3360,12 @@ def make_context(mode, budget):
     }
 
 
-def iter_text_files():
-    for p in sorted(WORKSPACE.rglob("*")):
+def iter_text_files(base=None):
+    base = WORKSPACE if base is None else Path(base)
+    for p in sorted(base.rglob("*")):
         if not p.is_file():
             continue
-        rel = p.relative_to(WORKSPACE)
+        rel = p.relative_to(base)
         if any(part.startswith(".") for part in rel.parts):
             continue
         if p.stat().st_size > 512 * 1024:
@@ -3190,21 +3373,24 @@ def iter_text_files():
         yield rel, p
 
 
-def snapshot_history(p, new_content):
+def snapshot_history(p, new_content, base=None):
     """Local History (Phase 11): before a save overwrites a file,
     stash the previous on-disk content under
     .ghostide-history/<rel>/<name>.<timestamp>.snap - a dot folder
     every lister/searcher in this project already skips. Keeps the
     newest 20 snapshots per file. Best-effort: history must never
-    break a save."""
+    break a save. v3.62: base names the root the file lives in
+    (multi-root saves snapshot into that root's own history)."""
+    if base is None:
+        base = WORKSPACE
     try:
         if not p.is_file():
             return
         old = p.read_text(errors="strict")
         if old == new_content:
             return
-        rel = p.relative_to(WORKSPACE)
-        hdir = WORKSPACE / ".ghostide-history" / rel.parent
+        rel = p.relative_to(base)
+        hdir = base / ".ghostide-history" / rel.parent
         hdir.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d-%H%M%S")
         snap = hdir / (rel.name + "." + ts + ".snap")
@@ -10848,13 +11034,21 @@ class Handler(SimpleHTTPRequestHandler):
                         return self.send_json(
                             {"error": str(e),
                              "code": e.code}, status=400)
+                # v3.62: ?root=<id> lists that root's tree;
+                # absent, the primary root's, as always.
+                try:
+                    base = _root_base_for(
+                        urllib.parse.parse_qs(parsed.query))
+                except ValueError as e:
+                    return self.send_json(
+                        {"error": str(e)}, status=400)
                 out = []
-                for p in sorted(WORKSPACE.rglob("*")):
+                for p in sorted(base.rglob("*")):
                     if any(part.startswith(".") for part in
-                           p.relative_to(WORKSPACE).parts):
+                           p.relative_to(base).parts):
                         continue
                     entry = {
-                        "path": str(p.relative_to(WORKSPACE)),
+                        "path": str(p.relative_to(base)),
                         "type": "dir" if p.is_dir() else "file"}
                     if entry["type"] == "file":
                         # Roadmap G25: sizes power the asset
@@ -11060,7 +11254,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({
                     "map": _repo_map(budget)})
             if parsed.path == "/api/file":
-                rel = urllib.parse.parse_qs(parsed.query)["path"][0]
+                _qs = urllib.parse.parse_qs(parsed.query)
+                rel = _qs["path"][0]
                 if SSH_SESSION is not None:
                     try:
                         return self.send_json(
@@ -11073,7 +11268,13 @@ class Handler(SimpleHTTPRequestHandler):
                              "code": getattr(
                                  e, "code", None)},
                             status=400)
-                p = safe_path(rel)
+                # v3.62: ?root=<id> reads from that root.
+                try:
+                    p = safe_path_in(
+                        _root_base_for(_qs), rel)
+                except ValueError as e:
+                    return self.send_json(
+                        {"error": str(e)}, status=400)
                 return self.send_json(
                     {"path": rel, "content": p.read_text(errors="replace")})
             if parsed.path == "/api/file/chunk":
@@ -11096,7 +11297,9 @@ class Handler(SimpleHTTPRequestHandler):
                         chunk = SSH_SESSION.read_chunk(
                             _ssh_rel(rel), offset, length)
                         return self.send_json(chunk)
-                    p = safe_path(rel)
+                    # v3.62: ?root=<id> chunks from that root.
+                    p = safe_path_in(
+                        _root_base_for(qs), rel)
                     if not p.is_file():
                         return self.send_json(
                             {"error": "no such file"}, 404)
@@ -11120,7 +11323,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({
                     "workspace": str(WORKSPACE),
                     "trusted": workspace_trusted(),
-                    "portable": PORTABLE})
+                    "portable": PORTABLE,
+                    # v3.62: the workspace's root set
+                    # (primary first). SSH workspaces are
+                    # a single remote root and return no
+                    # roots field at all.
+                    "roots": roots_public()})
             if parsed.path == "/api/ssh/pubkey":
                 # v3.51: the app's SSH public key (the
                 # connect dialog shows it for installation
@@ -11794,8 +12002,10 @@ class Handler(SimpleHTTPRequestHandler):
                     "lines": lines_total, "byExt": by_ext})
             if parsed.path == "/api/raw":
                 # Serve a workspace file as-is (image previews).
-                rel = urllib.parse.parse_qs(parsed.query)["path"][0]
-                p = safe_path(rel)
+                _qs = urllib.parse.parse_qs(parsed.query)
+                rel = _qs["path"][0]
+                # v3.62: ?root=<id> serves from that root.
+                p = safe_path_in(_root_base_for(_qs), rel)
                 if not p.is_file():
                     raise FileNotFoundError(rel)
                 ctype = {
@@ -12138,9 +12348,13 @@ class Handler(SimpleHTTPRequestHandler):
                             status=400)
                     return self.send_json(
                         {"ok": True, "path": data["path"]})
-                p = safe_path(data["path"])
+                # v3.62: a "root" field writes into that
+                # root (its own Local History included);
+                # absent, the primary root, as always.
+                base = _root_base_for(data)
+                p = safe_path_in(base, data["path"])
                 p.parent.mkdir(parents=True, exist_ok=True)
-                snapshot_history(p, data.get("content", ""))
+                snapshot_history(p, data.get("content", ""), base)
                 # Cycle 3 I11: atomic write - temp file in
                 # the same folder, then os.replace, so a
                 # crash mid-save can never leave a torn
@@ -12157,7 +12371,8 @@ class Handler(SimpleHTTPRequestHandler):
                         tmp.unlink()
                     except OSError:
                         pass
-                _preview_note_change(data["path"])
+                if base == WORKSPACE:
+                    _preview_note_change(data["path"])
                 return self.send_json({"ok": True, "path": data["path"]})
             if parsed.path == "/api/dir":
                 data = self.read_json()
@@ -12173,8 +12388,10 @@ class Handler(SimpleHTTPRequestHandler):
                             status=400)
                     return self.send_json(
                         {"ok": True, "path": data["path"]})
-                p = safe_path(data["path"])
-                if p == WORKSPACE:
+                # v3.62: a "root" field mkdirs in that root.
+                base = _root_base_for(data)
+                p = safe_path_in(base, data["path"])
+                if p == base:
                     raise ValueError("workspace root already exists")
                 p.mkdir(parents=True, exist_ok=True)
                 return self.send_json({"ok": True, "path": data["path"]})
@@ -12193,16 +12410,20 @@ class Handler(SimpleHTTPRequestHandler):
                             status=400)
                     return self.send_json(
                         {"ok": True, "path": data["to"]})
-                src = safe_path(data["from"])
-                dst = safe_path(data["to"])
+                # v3.62: rename stays inside ONE root -
+                # from/to resolve against the named root.
+                base = _root_base_for(data)
+                src = safe_path_in(base, data["from"])
+                dst = safe_path_in(base, data["to"])
                 if not src.exists():
                     raise ValueError("no such file: " + data["from"])
                 if dst.exists():
                     raise ValueError("already exists: " + data["to"])
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 src.rename(dst)
-                _preview_note_changes(
-                    [data["from"], data["to"]])
+                if base == WORKSPACE:
+                    _preview_note_changes(
+                        [data["from"], data["to"]])
                 return self.send_json({"ok": True, "path": data["to"]})
             if parsed.path == "/api/backup/create":
                 data = self.read_json()
@@ -12581,8 +12802,12 @@ class Handler(SimpleHTTPRequestHandler):
                             status=400)
                     return self.send_json(
                         {"ok": True, "path": data["path"]})
-                p = safe_path(data["path"])
-                if p == WORKSPACE:
+                # v3.62: a "root" field deletes inside
+                # that root; a root itself is never
+                # deleted through the file API.
+                base = _root_base_for(data)
+                p = safe_path_in(base, data["path"])
+                if p == base:
                     raise ValueError("cannot delete the workspace root")
                 if not p.exists():
                     raise ValueError("no such file: " + data["path"])
@@ -12590,7 +12815,8 @@ class Handler(SimpleHTTPRequestHandler):
                     shutil.rmtree(p)
                 else:
                     p.unlink()
-                _preview_note_change(data["path"])
+                if base == WORKSPACE:
+                    _preview_note_change(data["path"])
                 return self.send_json({"ok": True, "path": data["path"]})
             if parsed.path == "/api/ssh/connect":
                 return self._ssh_connect()
@@ -12598,6 +12824,39 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._ssh_disconnect()
             if parsed.path == "/api/workspace":
                 data = self.read_json()
+                if "rootsAction" in data:
+                    # v3.62: root management rides this
+                    # route. Host-decided (loopback only,
+                    # the /api/trust precedent) and never
+                    # while an SSH workspace is active -
+                    # a remote workspace is a single root.
+                    if self.client_address[0] not in (
+                            "127.0.0.1", "::1"):
+                        return self.send_json(
+                            {"error": "workspace roots are "
+                                      "managed on the host"},
+                            status=403)
+                    if SSH_SESSION is not None:
+                        return self.send_json(
+                            {"error": SSH_REFUSAL,
+                             "code": "ssh-workspace"},
+                            status=400)
+                    try:
+                        if data.get("rootsAction") == "add":
+                            roots = roots_add(
+                                data.get("name"),
+                                data.get("path"))
+                        elif data.get("rootsAction") == "remove":
+                            roots = roots_remove(
+                                str(data.get("id", "")))
+                        else:
+                            raise ValueError(
+                                "unknown rootsAction")
+                    except ValueError as e:
+                        return self.send_json(
+                            {"error": str(e)}, status=400)
+                    return self.send_json(
+                        {"ok": True, "roots": roots})
                 p = Path(data["path"]).expanduser().resolve()
                 if not p.is_dir():
                     raise ValueError("not a folder: " + data["path"])
@@ -13074,26 +13333,48 @@ class Handler(SimpleHTTPRequestHandler):
                         raise ValueError(
                             "bad regex: " + str(e)[:120])
                 ql = q.lower()
+                # v3.62: with "roots": "all" the scan runs
+                # over every root (primary first); each
+                # match names its root so the client can
+                # group and open it root-qualified. The
+                # default stays the historic primary-only
+                # scan with the historic match shape.
+                scan = [(ROOT_PRIMARY_ID, None, WORKSPACE)]
+                if data.get("roots") == "all":
+                    for e in extra_roots():
+                        scan.append((e["id"], e["name"],
+                                     Path(e["path"])))
                 matches = []
-                for rel, p in iter_text_files():
-                    try:
-                        text = p.read_text(errors="strict")
-                    except Exception:
-                        continue
-                    for i, line in enumerate(text.splitlines(), 1):
-                        if pat is not None:
-                            hit = pat.search(line) is not None
-                        elif ign:
-                            hit = ql in line.lower()
-                        else:
-                            hit = q in line
-                        if hit:
-                            matches.append({"path": str(rel), "line": i,
-                                            "text": line.strip()[:200]})
-                            if len(matches) >= 200:
-                                break
+                for rid, rname, rbase in scan:
                     if len(matches) >= 200:
                         break
+                    if not rbase.is_dir():
+                        continue
+                    for rel, p in iter_text_files(rbase):
+                        try:
+                            text = p.read_text(errors="strict")
+                        except Exception:
+                            continue
+                        for i, line in enumerate(
+                                text.splitlines(), 1):
+                            if pat is not None:
+                                hit = pat.search(line) is not None
+                            elif ign:
+                                hit = ql in line.lower()
+                            else:
+                                hit = q in line
+                            if hit:
+                                m = {"path": str(rel),
+                                     "line": i,
+                                     "text": line.strip()[:200]}
+                                if len(scan) > 1:
+                                    m["root"] = rid
+                                    m["rootName"] = rname
+                                matches.append(m)
+                                if len(matches) >= 200:
+                                    break
+                        if len(matches) >= 200:
+                            break
                 return self.send_json({"matches": matches,
                                        "truncated": len(matches) >= 200})
             if parsed.path == "/api/eco/run":

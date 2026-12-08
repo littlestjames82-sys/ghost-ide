@@ -58,7 +58,7 @@ ck("MF src: openFile stats via the chunk endpoint " +
    openFileSeg.includes("isMegaFileSize(mst.total)") &&
    openFileSeg.includes("openMegaViewer(path, mst.total)") &&
    openFileSeg.indexOf("await megaStat(path)") <
-     openFileSeg.indexOf('fetch("/api/file?path="'));
+     openFileSeg.indexOf("fetch(fileGetUrl(path))"));
 ck("MF src: openFile confirm names the read-only viewer",
    openFileSeg.includes("read-only Mega File Viewer"));
 ck("MF src: openSplit routes mega files to the viewer",

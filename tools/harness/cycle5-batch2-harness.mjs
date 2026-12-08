@@ -16,7 +16,7 @@ ck("I6 settings copy exports the preferences object",
 ck("I7 tree sort toggles and persists",
    html.includes('id="treeSortBtn"') &&
    src.includes('"ghostide.treeSort"') &&
-   src.includes("treeOrder(d.files)"));
+   src.includes("treeOrder(files)"));
 ck("I8 board Ask prefills from the summary line",
    src.includes('"💬 Ask Ghost about this board"') &&
    src.includes("boardSummaryLine(d)"));
