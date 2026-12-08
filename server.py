@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.59.0"
+APP_VERSION = "3.60.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -1571,7 +1571,8 @@ TREE_CKPT_KEEP_HOURS = 48
 TREE_CKPT_SKIP_DIRS = frozenset({
     ".git", "node_modules", ".ghostide",
     ".ghostide-history", "__pycache__",
-    ".venv", "venv", "dist", "build"})
+    ".venv", "venv", "dist", "build",
+    "ghostide-snapshots"})
 TREE_CKPT_ID_RE = _agent_run_re.compile(
     r"^tckpt-\d{8}-\d{6}-[0-9a-f]{6}$")
 
@@ -9725,7 +9726,8 @@ PREVIEW_LOCK = _threading.Lock()
 PREVIEW_POLL_SECONDS = 1.5
 PREVIEW_FILE_CAP = 8000
 PREVIEW_SKIP_DIRS = {".git", "node_modules", ".ghostide",
-                     ".ghostide-history", "__pycache__"}
+                     ".ghostide-history", "__pycache__",
+                     "ghostide-snapshots"}
 
 PREVIEW_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -9816,7 +9818,26 @@ def _preview_content_type(name):
         "application/octet-stream")
 
 
+# v3.60.0: visual snapshot baselines live in the
+# project's ghostide-snapshots/ folder. They are tool
+# artifacts, not site content: the preview never serves
+# them and their writes never bump the preview
+# generation. Pure decision, mirrored by
+# PreviewSupport.isSnapshotPath on the phone.
+SNAPSHOT_DIR = "ghostide-snapshots"
+
+
+def _preview_is_snapshot_path(rel):
+    rel = str(rel).replace("\\", "/")
+    return rel == SNAPSHOT_DIR or rel.startswith(
+        SNAPSHOT_DIR + "/")
+
+
 def _preview_note_changes(changed):
+    # v3.60.0: snapshot baseline writes are not page
+    # changes; they never reload a preview.
+    changed = [f for f in changed
+               if not _preview_is_snapshot_path(f)]
     if not changed:
         return
     with PREVIEW_LOCK:
@@ -10080,6 +10101,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(
                 {"error": "path escapes workspace"},
                 status=403)
+        if _preview_is_snapshot_path(rel):
+            # v3.60.0: baselines are tool artifacts,
+            # never site content.
+            return self.send_json(
+                {"error": "visual snapshots are not "
+                          "served by the preview"},
+                status=404)
         if p.is_dir():
             idx = p / "index.html"
             if idx.is_file():

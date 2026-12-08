@@ -1,4 +1,4 @@
-// v3.59.0 Live-reload web preview + QR.
+// v3.60.0 Live-reload web preview + QR.
 //
 // Static pins over the web sources and both servers,
 // plus live drives of the extracted @@PREVIEW@@ pure

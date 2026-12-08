@@ -1,4 +1,4 @@
-// v3.59.0 Visual merge-conflict editor.
+// v3.60.0 Visual merge-conflict editor.
 //
 // Static pins over the web sources and both servers,
 // plus a live drive of the extracted @@MERGEVIZ@@
