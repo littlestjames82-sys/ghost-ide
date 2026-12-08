@@ -202,13 +202,13 @@ ck("SSHWS phone: staging script ships the four " +
    assemble.includes("libsftpbin.so") &&
    assemble.includes("libsshkeygenbin.so") &&
    assemble.includes("libsshkeyscanbin.so"));
-ck("SSHWS versions: 3.60.0 / 259 across the sources, " +
+ck("SSHWS versions: 3.61.0 / 259 across the sources, " +
    "permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.60.0"') &&
-   manifestXml.includes('android:versionCode="259"') &&
+   manifestXml.includes('android:versionName="3.61.0"') &&
+   manifestXml.includes('android:versionCode="260"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.60.0"') &&
-   ideServer.includes('VERSION = "3.60.0"'));
+   serverPy.includes('APP_VERSION = "3.61.0"') &&
+   ideServer.includes('VERSION = "3.61.0"'));
 
 console.log("SSHWS HARNESS: " + passed + " passed, " +
             failed + " failed");

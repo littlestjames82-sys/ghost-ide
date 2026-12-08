@@ -1,4 +1,4 @@
-// v3.60.0 Visual regression snapshots.
+// v3.61.0 Visual regression snapshots.
 //
 // Static pins over the web sources, both servers and
 // the Android shell, plus live drives of the extracted

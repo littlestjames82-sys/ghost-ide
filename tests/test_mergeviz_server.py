@@ -158,7 +158,7 @@ class MergeVizServerCase(unittest.TestCase):
     def test_stages_match_git_show_byte_for_byte(self):
         port = self.start_server()
         st, health = call(port, "GET", "/api/health")
-        self.assertEqual(health["version"], "3.60.0")
+        self.assertEqual(health["version"], "3.61.0")
         st, d = call(port, "GET",
                      "/api/git/conflict?path=c.txt")
         self.assertEqual(st, 200, d)

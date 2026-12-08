@@ -1,4 +1,4 @@
-// v3.60.0 Code health scan.
+// v3.61.0 Code health scan.
 //
 // Static pins over the web sources and both servers,
 // plus a live drive of the extracted @@HEALTHSCAN@@
@@ -93,12 +93,12 @@ ck("HEALTH census: 219 desktop / 168 Java route occurrences (v3.59: +3 preview c
    (serverPy.match(/parsed\.path ==/g) || []).length === 219 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
      .length === 168);
-ck("HEALTH train: versions on 3.60.0 / 259, permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.60.0"') &&
+ck("HEALTH train: versions on 3.61.0 / 259, permissions still exactly 8",
+   serverPy.includes('APP_VERSION = "3.61.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.60.0";') &&
-   manifestXml.includes('android:versionName="3.60.0"') &&
-   manifestXml.includes('android:versionCode="259"') &&
+     'static final String VERSION = "3.61.0";') &&
+   manifestXml.includes('android:versionName="3.61.0"') &&
+   manifestXml.includes('android:versionCode="260"') &&
    count(manifestXml, "<uses-permission") === 8);
 
 /* ---------- live drive of the @@HEALTHSCAN@@ block ---------- */
