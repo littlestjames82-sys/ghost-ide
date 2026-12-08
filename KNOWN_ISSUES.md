@@ -131,6 +131,28 @@ we know about, stated plainly - most are trade-offs, not surprises.
   other plugins are unaffected either way. Hand-copied
   plugins in plugins/<name>/ keep working exactly as
   before and are managed in the same panel.
+- Dev utilities (v3.47.0): Tools → Dev utilities is a
+  panel of five offline tools - a regex tester, a JWT
+  decoder, base64 / URL encode-decode, color conversion
+  with a WCAG contrast checker, and a JSON → types
+  generator (TypeScript interfaces + Python
+  dataclasses). The honest limits: the JWT tool decodes
+  only - it never verifies the signature, and the panel
+  says so in those words; the regex tester caps test
+  text at 100,000 characters and stops at 1,000
+  matches, and it flags nested-quantifier patterns as
+  a backtracking risk, but a pathological pattern can
+  still stall the tab on bounded input because JS
+  regex evaluation is synchronous - keep test text
+  small on flagged patterns. The contrast checker
+  treats colors as opaque (alpha is ignored). The
+  types generator's naming is deterministic (Root,
+  PascalCase property names, singularized array
+  element names) and documented in the @@DEVUTILS@@
+  block; exotic JSON shapes (deeply mixed unions)
+  degrade to union types or unknown/Any rather than
+  failing. Nothing in the pack makes a network call,
+  and tool inputs live only in the open panel.
 
 ## Context
 - Project slices come from GhostSlice estimates (calibrated, not an
