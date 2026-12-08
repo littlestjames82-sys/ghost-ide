@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild web/src/main.js --bundle --format=iife --outfile=web/app.js --log-level=warning"
+    "build": "rm -rf web/chunks && esbuild web/src/main.js --bundle --format=esm --splitting --outdir=web --entry-names=app --chunk-names=chunks/[name]-[hash] --metafile=web/build-meta.json --log-level=warning"
   },
   "dependencies": {
     "@codemirror/lang-css": "^6.3.1",

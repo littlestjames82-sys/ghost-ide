@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.33.0.apk",
- "notes": "Built-in formatter: Format Document and format-on-save now work on the phone - JSON pretty-prints, JS/CSS/HTML get a conservative built-in re-indent that never touches string, template, comment or regex contents, and Python gets basic cleanup. Desktop still prefers black/ruff/prettier when installed, and the status line names which formatter ran. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.34.0.apk",
+ "notes": "Cold-start diet: the Markdown, SQL, Rust and Go grammars now load on demand instead of at boot - initial JS drops 16% (2,223,157 to 1,864,087 bytes) and total JS shrinks too. A grammar that fails to load leaves the file open and unhighlighted and retries on the next open. Also fixes the main editor pane never receiving its language extension (the split pane had it; the main pane's was computed and dropped) - highlighting and language features now run in the main pane. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T05:21:40Z",
- "sha256": "94eb50fec691885b964ce735e7e5b27516568e7dbe4f2943f99088bf733041f8",
- "sizeBytes": 20550323,
- "version": "3.33.0",
- "versionCode": 232
+ "publishedAt": "2026-12-08T05:42:58Z",
+ "sha256": "5b7cdfd6f91247c0f5940df8f3f96cf0522176a99db01122559f95b8d302155a",
+ "sizeBytes": 20550889,
+ "version": "3.34.0",
+ "versionCode": 233
 }

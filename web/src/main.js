@@ -12,10 +12,11 @@ import { python } from "@codemirror/lang-python";
 import { html } from "@codemirror/lang-html";
 import { css } from "@codemirror/lang-css";
 import { json } from "@codemirror/lang-json";
-import { markdown } from "@codemirror/lang-markdown";
-import { sql } from "@codemirror/lang-sql";
-import { rust } from "@codemirror/lang-rust";
-import { go } from "@codemirror/lang-go";
+/* v3.34.0: lang-markdown / lang-sql / lang-rust /
+   lang-go are NOT imported here - they load on demand
+   as split chunks via the LAZYLANG block (below,
+   before langFor). Boot keeps js/ts, python, html,
+   css, json: the app's own stack. */
 import { oneDark } from "@codemirror/theme-one-dark";
 import { openSearchPanel, selectNextOccurrence } from "@codemirror/search";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
@@ -250,6 +251,128 @@ const bpGutter = gutter({
   },
 });
 
+/*@@LAZYLANG@@*/
+/* v3.34.0 Cold-start diet: lazy language packs.
+   Markdown, SQL, Rust and Go grammars used to be
+   bundled into the boot script and parsed on every
+   cold start whether or not such a file was ever
+   opened. They now live in split chunks
+   (web/src/langpacks/*.js, built to web/chunks/) and
+   load via dynamic import() the first time a file of
+   that language is opened. esbuild code-splitting
+   keeps ONE shared copy of the CodeMirror core, so
+   facet/tag identity is the same instance the editor
+   runs on - no duplicate-module highlighting traps.
+
+   Ordering contract (the TDZ lesson): everything in
+   this block is declared BEFORE the first EditorView
+   is created, and langFor() is synchronous - it
+   returns the cached pack extension, or an empty
+   extension while the pack is not loaded yet. The
+   async part lives in ensureLazyLang(), which every
+   state-creating path (openFile, openSplit,
+   reloadOpenTab, activateTab, session restore via
+   openFile) awaits BEFORE building the EditorState,
+   so a restored .rs tab never renders grammar-less
+   and then swaps under the user. If a load finishes
+   after a state already exists (background tab),
+   applyLazyLang() reconfigures that state's language
+   compartment in place.
+
+   Failure contract: a failed chunk load is caught,
+   the pending entry is cleared (so the next open
+   RETRIES instead of failing forever), the file still
+   opens - unhighlighted - and the status line says
+   the highlighting failed and will retry. The app
+   never dies because a grammar chunk did. */
+const langComp = new Compartment();
+const LAZY_LANG_LOADERS = {
+  markdown: () => import("./langpacks/markdown.js"),
+  sql: () => import("./langpacks/sql.js"),
+  rust: () => import("./langpacks/rust.js"),
+  go: () => import("./langpacks/go.js"),
+};
+const lazyLangState = {
+  cache: {},    /* pack name -> LanguageSupport */
+  pending: {},  /* pack name -> Promise<boolean> */
+  errors: {},   /* pack name -> last error message */
+  loaders: LAZY_LANG_LOADERS,
+};
+function lazyPackNameFor(path) {
+  if (/\.md$/i.test(path || "")) return "markdown";
+  if (/\.sql$/i.test(path || "")) return "sql";
+  if (/\.rs$/i.test(path || "")) return "rust";
+  if (/\.go$/i.test(path || "")) return "go";
+  return null;
+}
+function lazyLangExt(name) {
+  return lazyLangState.cache[name] || [];
+}
+function lazyLangNote(msg) {
+  try {
+    const el = document.getElementById("saveState");
+    if (el) el.textContent = msg;
+  } catch (e) { /* status line is best-effort */ }
+}
+function lazyLangError(name, err) {
+  lazyLangState.errors[name] = String(
+    (err && err.message) || err || "load failed");
+  lazyLangNote("⚠ " + name + " highlighting failed to " +
+    "load - the file still opens, and the next open " +
+    "retries.");
+}
+function applyLazyLang(name) {
+  try {
+    if (typeof currentFile !== "undefined" && currentFile &&
+        lazyPackNameFor(currentFile) === name &&
+        typeof view !== "undefined" && view) {
+      view.dispatch({ effects: langComp.reconfigure(
+        langFor(currentFile)) });
+    }
+  } catch (e) { /* view not up yet - state creation
+                   reads the cache directly */ }
+  try {
+    if (typeof splitFile !== "undefined" && splitFile &&
+        lazyPackNameFor(splitFile) === name &&
+        typeof splitView !== "undefined" && splitView) {
+      splitView.dispatch({ effects: langComp.reconfigure(
+        langFor(splitFile)) });
+    }
+  } catch (e) { /* split pane is best-effort */ }
+}
+async function ensureLazyLang(path) {
+  const name = lazyPackNameFor(path || "");
+  if (!name) return true;
+  if (lazyLangState.cache[name]) return true;
+  if (!lazyLangState.pending[name]) {
+    lazyLangState.pending[name] =
+      lazyLangState.loaders[name]()
+        .then((mod) => {
+          lazyLangState.cache[name] = mod.create();
+          delete lazyLangState.pending[name];
+          delete lazyLangState.errors[name];
+          applyLazyLang(name);
+          return true;
+        })
+        .catch((err) => {
+          delete lazyLangState.pending[name];
+          lazyLangError(name, err);
+          return false;
+        });
+  }
+  return lazyLangState.pending[name];
+}
+try {
+  window.__ghostLazyLang = {
+    state: lazyLangState,
+    nameFor: lazyPackNameFor,
+    ensure: ensureLazyLang,
+    loaded: (n) => !!lazyLangState.cache[n],
+    ext: lazyLangExt,
+  };
+} catch (e) {}
+/*@@LAZYLANG-END@@*/
+
 /* ---------------- editor ---------------- */
 function langFor(path) {
   if (/\.tsx?$/.test(path)) return javascript({ typescript: true });
@@ -258,10 +381,10 @@ function langFor(path) {
   if (/\.html?$/.test(path)) return html();
   if (/\.css$/.test(path)) return css();
   if (/\.json$/.test(path)) return json();
-  if (/\.md$/.test(path)) return markdown();
-  if (/\.sql$/.test(path)) return sql();
-  if (/\.rs$/.test(path)) return rust();
-  if (/\.go$/.test(path)) return go();
+  if (/\.md$/.test(path)) return lazyLangExt("markdown");
+  if (/\.sql$/.test(path)) return lazyLangExt("sql");
+  if (/\.rs$/.test(path)) return lazyLangExt("rust");
+  if (/\.go$/.test(path)) return lazyLangExt("go");
   return null;
 }
 
@@ -1228,6 +1351,14 @@ function baseExtensions(path, large) {
     wsComp.of(large ? [] : wsExt()),
     diagComp.of(large ? [] : diagExt()),
     foldComp.of(large ? codeFolding() : foldExt()),
+    /* v3.34.0: the language extension finally goes IN
+       the list, via langComp. The pre-3.34 code computed
+       `const lang = langFor(...)` at the top of this
+       function and never installed it - the main pane
+       ran with no Lezer language at all (the split pane
+       did install it). langComp also gives lazy packs
+       their reconfigure path (see LAZYLANG). */
+    langComp.of(lang || []),
     /* Desktop Cycle 2 (D4): LSP hover, completion and
        go-to-definition (F12). The three factories are
        hoisted function declarations further down (the
@@ -1637,6 +1768,18 @@ function activateTab(path) {
   if (megaView) closeMegaViewer();
   currentFile = path;
   view.setState(tabStates.get(path));
+  /* v3.34.0: a background tab whose state was built
+     before its lazy pack arrived gets the language
+     reconfigured in once the pack is in (LAZYLANG). */
+  if (lazyPackNameFor(path)) {
+    ensureLazyLang(path).then(() => {
+      if (currentFile === path &&
+          lazyLangState.cache[lazyPackNameFor(path)]) {
+        view.dispatch({ effects: langComp.reconfigure(
+          langFor(path)) });
+      }
+    });
+  }
   /* Cycle 7 I16: a restored cursor position applies
      once, the first time its tab becomes active. */
   if (pendingPos[path] != null) {
@@ -1734,6 +1877,10 @@ async function openFile(path, skipGuard) {
         " KB - it will open in Large File Mode: editing stays " +
         "fast, but syntax checks, LSP and autocomplete are off " +
         "for this file. Open it anyway?")) return;
+  /* v3.34.0: the lazy grammar (if any) is awaited
+     BEFORE the state is built - restore and open share
+     this path, so ordering is structural, not racy. */
+  await ensureLazyLang(path);
   tabOrder.push(path);
   tabStates.set(path, EditorState.create({
     doc: d.content,
@@ -6895,7 +7042,10 @@ function splitExtensions(path, large) {
     EditorView.scrollMargins.of(() =>
       uxScrollMarginsFor(window.innerWidth)),
     keymap.of(foldKeymap),
-    langFor(path || ""),
+    /* v3.34.0: via langComp, like the main pane, so a
+       lazy pack finishing its load can reconfigure the
+       split state in place (see LAZYLANG). */
+    langComp.of(langFor(path || "") || []),
     keymap.of([
       { key: "Mod-s", run: () => { saveSplit(); return true; } },
     ]),
@@ -6933,6 +7083,9 @@ async function openSplit(path) {
     openMegaViewer(path, sst.total);
     return;
   }
+  /* v3.34.0: lazy grammar awaited before either state
+     below is built (see LAZYLANG). */
+  await ensureLazyLang(path);
   let docText;
   if (tabStates.has(path)) {
     docText = tabStates.get(path).doc.toString();
@@ -8839,6 +8992,9 @@ async function reloadOpenTab(p) {
       encodeURIComponent(p));
     const d = await r.json();
     if (d.error || d.content == null) return false;
+    /* v3.34.0: keep the reloaded state's grammar
+       (LAZYLANG) - awaited before the state is built. */
+    await ensureLazyLang(p);
     tabStates.set(p, EditorState.create({
       doc: d.content,
       extensions: baseExtensions(p, isLargeFileSize(d.content.length)) }));

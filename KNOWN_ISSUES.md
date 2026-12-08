@@ -17,6 +17,23 @@ we know about, stated plainly - most are trade-offs, not surprises.
   construction in about 0.42 s in the harness, and the
   desktop server answers health in about 0.19 s. The
   remaining on-device WebView cost is the phone's own.
+- Bundle diet (v3.34.0): the web bundle is code-split
+  ES modules. Boot loads the entry plus the shared
+  CodeMirror chunks - 1,864,087 bytes of JS, down from
+  the 2,223,157-byte single file at v3.33 (total JS
+  also shrank, to 2,117,140 bytes). The Markdown, SQL,
+  Rust and Go grammars (253,053 bytes together) are
+  separate chunks that load on demand the first time a
+  file of that language is opened; JavaScript,
+  TypeScript, Python, HTML, CSS and JSON stay in the
+  boot set. If a grammar chunk fails to load, the file
+  still opens unhighlighted, the status line says so,
+  and the next open retries. The panels inside the
+  main bundle (SQLite studio, API client, asset tools,
+  supervision, eco) are functions in one module and
+  cannot be split without rewriting them as separate
+  modules; they cost parse time at boot but no network
+  or server work until opened.
 
 ## Model strength
 - The phone models (1.5B / 3B) are small. They write good small
