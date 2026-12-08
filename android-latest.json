@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.34.0.apk",
- "notes": "Cold-start diet: the Markdown, SQL, Rust and Go grammars now load on demand instead of at boot - initial JS drops 16% (2,223,157 to 1,864,087 bytes) and total JS shrinks too. A grammar that fails to load leaves the file open and unhighlighted and retries on the next open. Also fixes the main editor pane never receiving its language extension (the split pane had it; the main pane's was computed and dropped) - highlighting and language features now run in the main pane. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.35.0.apk",
+ "notes": "Android platform pass: Material You themed icon (adaptive icon with a monochrome layer Android 13+ tints from your wallpaper; legacy icons unchanged), edge-to-edge done properly (native screens pad for the system bars, the IDE page takes the status-bar inset in CSS, keyboard behaviour untouched), and predictive back on Android 13+ with the same in-app back order as before (help, then page history, exit only at the root). No permission changes (still 8), no web bundle changes.",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T05:42:58Z",
- "sha256": "5b7cdfd6f91247c0f5940df8f3f96cf0522176a99db01122559f95b8d302155a",
- "sizeBytes": 20550889,
- "version": "3.34.0",
- "versionCode": 233
+ "publishedAt": "2026-12-08T06:13:08Z",
+ "sha256": "8d820e712a4f5830cf55d34b19dc2716768aba3f8aae9780df7de3ee7c6186a5",
+ "sizeBytes": 20588469,
+ "version": "3.35.0",
+ "versionCode": 234
 }

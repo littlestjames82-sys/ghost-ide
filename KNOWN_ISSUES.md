@@ -131,6 +131,22 @@ we know about, stated plainly - most are trade-offs, not surprises.
   setting is off, the flow opens its settings screen and the
   verified download waits for you to come back and tap Install
   again. The browser hand-off remains as a fallback.
+- Platform pass (v3.35.0): the launcher icon is now an
+  adaptive icon - the ghost glyph on the icons' dark
+  background, plus a monochrome layer Android 13+ tints
+  with the wallpaper palette for themed icons (the legacy
+  PNG icons are unchanged for older launchers). The app
+  draws edge-to-edge: native screens pad for the system
+  bars, and the IDE page takes the status-bar inset
+  through CSS safe-area. Back uses Android's predictive
+  back on Android 13+ (the framework's own dispatcher,
+  no AndroidX): in-app steps still happen first - help,
+  then page history - and the app exits only at the root;
+  older Android keeps the classic back path. What is NOT
+  proven: themed-icon tinting, the predictive-back
+  animation, and inset rendering are shell behaviours
+  pinned by harness + compiled-resource checks, not yet
+  eyeballed on a physical phone.
 - arm64-v8a only. Older 32-bit phones cannot load the engine.
 - The 3B model wants a phone with ~6 GB RAM or more; on smaller
   phones it may load slowly or be killed by the OS under pressure.
