@@ -20,7 +20,7 @@
 // reports "structural search not available for X yet"
 // and is skipped - never served by the text search.
 // Client-side only: zero new server routes, so the
-// route census stays 213 desktop / 162 Java and both
+// route census stays 216 desktop / 165 Java and both
 // servers' SSH allowlists refuse it like all search.
 import { readFileSync } from "node:fs";
 import { parser as jsParser } from "@lezer/javascript";
@@ -86,11 +86,11 @@ ck("AST servers: no /api/ast route exists on either " +
    "server (the feature is client-side by design)",
    !serverPy.includes("/api/ast") &&
    !ideServer.includes("/api/ast"));
-ck("AST census: 213 desktop / 162 Java route occurrences " +
+ck("AST census: 216 desktop / 165 Java route occurrences " +
    "(unchanged from v3.52 - zero new routes)",
-   (serverPy.match(/parsed\.path ==/g) || []).length === 213 &&
+   (serverPy.match(/parsed\.path ==/g) || []).length === 216 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 162);
+     .length === 165);
 
 /* ---------- live drive of the @@ASTSEARCH@@ block ---------- */
 const blkStart = src.indexOf("/*@@ASTSEARCH@@*/");

@@ -7442,6 +7442,78 @@ try { window.__ghostBackup = { backupKeyOk, buildBackup,
   parseBackup }; } catch (e) {}
 /*@@BACKUP-END@@*/
 
+/*@@SCHEDBACKUP@@*/
+/* Scheduled encrypted backups (v3.55): the slot math
+   the two servers also implement (server.py's SCHED
+   section, BackupSchedule.java), mirrored exactly so
+   the panel can preview the next run without a
+   round-trip. A config is {freq: "off"|"daily"|
+   "weekly", weekday: 0-6 (ISO, 0 = Monday), hour,
+   minute, keep, onChargeOnly}; times are local
+   wall-clock milliseconds here (the servers speak
+   seconds; the state endpoint converts). A slot that
+   came due while the scheduler was running RUNs; the
+   newest unaccounted slot from before it started is
+   MISSED - never run late, never back-dated. */
+function sbSlotOn(day, cfg) {
+  return new Date(day.getFullYear(), day.getMonth(),
+    day.getDate(), cfg.hour, cfg.minute, 0, 0)
+    .getTime();
+}
+function sbDayMatches(day, cfg) {
+  if (!cfg || cfg.freq !== "weekly") return true;
+  return ((day.getDay() + 6) % 7) === cfg.weekday;
+}
+function sbNextSlot(cfg, afterMs) {
+  if (!cfg || cfg.freq === "off") return null;
+  const base = new Date(afterMs);
+  for (let add = 0; add < 9; add++) {
+    const day = new Date(base.getFullYear(),
+      base.getMonth(), base.getDate() + add);
+    if (!sbDayMatches(day, cfg)) continue;
+    const ts = sbSlotOn(day, cfg);
+    if (ts > afterMs) return ts;
+  }
+  return null;
+}
+function sbLatestSlot(cfg, nowMs) {
+  if (!cfg || cfg.freq === "off") return null;
+  const base = new Date(nowMs);
+  for (let sub = 0; sub < 9; sub++) {
+    const day = new Date(base.getFullYear(),
+      base.getMonth(), base.getDate() - sub);
+    if (!sbDayMatches(day, cfg)) continue;
+    const ts = sbSlotOn(day, cfg);
+    if (ts <= nowMs) return ts;
+  }
+  return null;
+}
+function sbEvaluate(cfg, lastSlotMs, nowMs, startedMs) {
+  if (!cfg || cfg.freq === "off")
+    return { action: null, slot: null };
+  const slot = sbLatestSlot(cfg, nowMs);
+  if (slot === null || slot <= (lastSlotMs || 0))
+    return { action: null, slot: null };
+  if (slot < startedMs)
+    return { action: "missed", slot };
+  return { action: "run", slot };
+}
+const SB_SCHED_NAME =
+  /^ghostide-backup-sched-\d{8}-\d{6}\.ghostbak$/;
+function sbIsSchedName(name) {
+  return typeof name === "string"
+    && SB_SCHED_NAME.test(name);
+}
+function sbPrunePlan(namesAsc, keep) {
+  const k = Math.max(1, keep | 0);
+  if (namesAsc.length <= k) return [];
+  return namesAsc.slice(0, namesAsc.length - k);
+}
+try { window.__ghostSchedBackup = { sbNextSlot,
+  sbLatestSlot, sbEvaluate, sbIsSchedName,
+  sbPrunePlan }; } catch (e) {}
+/*@@SCHEDBACKUP-END@@*/
+
 /*@@SCROLL@@*/
 /* Auto-scroll control (v1.77): with auto-scroll on
    (the long-standing behavior) the chat always jumps
@@ -31365,7 +31437,11 @@ async function openBackup() {
   for (const p of files) {
     const row = document.createElement("div");
     row.className = "findRow";
-    row.textContent = "↩ Restore " + p;
+    // v3.55: scheduled backups ride the same list,
+    // tagged - the restore flow below is identical.
+    row.textContent = "↩ Restore " + p
+      + (sbIsSchedName(p.split("/").pop())
+        ? " · scheduled" : "");
     row.onclick = async () => {
       const pw = prompt("Passphrase for this backup:");
       if (!pw) return;
@@ -31386,6 +31462,17 @@ async function openBackup() {
       const d = await postJson("/api/backup/restore",
         { path: p, passphrase: pw });
       if (d.error) { alert(d.error); return; }
+      // v3.55: a successful restore of a scheduled
+      // backup is a restore drill - record it so the
+      // schedule section can show when the last one
+      // happened. Best-effort: the restore already
+      // succeeded either way.
+      if (sbIsSchedName(p.split("/").pop())) {
+        try {
+          await postJson("/api/backup/schedule",
+            { action: "drill", path: p });
+        } catch (e) { /* drill record is a nicety */ }
+      }
       addMsg("SYSTEM", "🔐 Restored " + d.files
         + " files (" + d.bytes + " bytes) from " + p
         + ".");
@@ -31393,6 +31480,267 @@ async function openBackup() {
       await loadFiles();
     };
     box.appendChild(row);
+  }
+  await renderSchedBackup(box);
+}
+
+/* v3.55: the schedule section of the backup panel.
+   Settings live server-side per workspace (the
+   scheduler is the server: a daemon thread on
+   desktop, an Android alarm on the phone); this
+   section is a view + editor over GET/POST
+   /api/backup/schedule. The passphrase field is
+   write-only - the state only ever says whether one
+   is saved. */
+async function renderSchedBackup(box) {
+  const head = document.createElement("div");
+  head.className = "findRow";
+  head.textContent = "⏰ Scheduled backups";
+  box.appendChild(head);
+  const dim = (text) => {
+    const d = document.createElement("div");
+    d.className = "dim";
+    d.textContent = text;
+    box.appendChild(d);
+    return d;
+  };
+  let st = null;
+  try {
+    const r = await fetch("/api/backup/schedule");
+    st = await r.json();
+  } catch (e) { /* handled below */ }
+  if (!st || st.error) {
+    dim("Schedules are not available here: "
+      + ((st && st.error) || "the server did not "
+        + "answer.")
+      + " Schedules work on local workspaces.");
+    return;
+  }
+  dim(st.platform === "phone"
+    ? "On this phone, scheduled backups run from an "
+      + "Android alarm. If the phone is off, "
+      + "GhostIDE was force-stopped, or the phone "
+      + "rebooted, the alarm cannot fire: the missed "
+      + "backup is reported here and offered as Run "
+      + "now - never run late, never back-dated. "
+      + "After a reboot, open GhostIDE once so the "
+      + "alarm is set again."
+    : "On desktop, scheduled backups run while "
+      + "GhostIDE is open. If GhostIDE is closed at "
+      + "the scheduled time, the backup is marked "
+      + "missed here and offered as Run now - never "
+      + "run late, never back-dated.");
+  const cfg = st.cfg || { freq: "off", weekday: 0,
+    hour: 2, minute: 0, keep: 7, onChargeOnly: false };
+  if (st.missedIso) {
+    const warn = document.createElement("div");
+    warn.className = "findRow";
+    warn.textContent = "⚠ Backup missed on "
+      + st.missedIso + " - GhostIDE was not running "
+      + "at the scheduled time.";
+    box.appendChild(warn);
+  }
+  let status = "Schedule: " + cfg.freq;
+  if (cfg.freq !== "off" && st.nextRunIso)
+    status += " · next run " + st.nextRunIso;
+  if (st.lastRunIso)
+    status += " · last run " + st.lastRunIso
+      + (st.lastOk ? " (ok)" : " (failed"
+        + (st.lastReason ? ": " + st.lastReason : "")
+        + ")");
+  dim(status);
+  dim(st.lastRestoreIso
+    ? "Last restore drill: " + st.lastRestoreIso
+      + " - a scheduled backup was restored "
+      + "successfully."
+    : "Last restore drill: never. A backup you have "
+      + "never restored is a hope, not a plan - "
+      + "restore one now and then to prove it "
+      + "works.");
+  const mkRow = (labelText) => {
+    const row = document.createElement("div");
+    row.className = "findRow";
+    const lab = document.createElement("span");
+    lab.textContent = labelText + " ";
+    row.appendChild(lab);
+    box.appendChild(row);
+    return row;
+  };
+  // Pause everything (all workspaces on this build).
+  const pauseRow = mkRow("Pause all schedules");
+  const pauseBox = document.createElement("input");
+  pauseBox.type = "checkbox";
+  pauseBox.checked = !!st.pausedAll;
+  pauseBox.setAttribute("aria-label",
+    "Pause all backup schedules");
+  pauseBox.onchange = async () => {
+    const d = await postJson("/api/backup/schedule",
+      { pausedAll: pauseBox.checked });
+    if (d.error) { alert(d.error); return; }
+    openBackup();
+  };
+  pauseRow.appendChild(pauseBox);
+  // Frequency.
+  const freqRow = mkRow("Back up");
+  const freqSel = document.createElement("select");
+  freqSel.setAttribute("aria-label", "Backup frequency");
+  for (const [v, t] of [["off", "Never (off)"],
+      ["daily", "Daily"], ["weekly", "Weekly"]]) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = t;
+    freqSel.appendChild(o);
+  }
+  freqSel.value = cfg.freq;
+  freqRow.appendChild(freqSel);
+  // Weekday (weekly only).
+  const dayRow = mkRow("On");
+  const daySel = document.createElement("select");
+  daySel.setAttribute("aria-label", "Backup weekday");
+  ["Monday", "Tuesday", "Wednesday", "Thursday",
+   "Friday", "Saturday", "Sunday"].forEach((t, i) => {
+    const o = document.createElement("option");
+    o.value = String(i);
+    o.textContent = t;
+    daySel.appendChild(o);
+  });
+  daySel.value = String(cfg.weekday || 0);
+  dayRow.appendChild(daySel);
+  // Time.
+  const timeRow = mkRow("At");
+  const timeIn = document.createElement("input");
+  timeIn.type = "time";
+  timeIn.setAttribute("aria-label", "Backup time");
+  const pad2 = (n) => String(n).padStart(2, "0");
+  timeIn.value = pad2(cfg.hour || 0) + ":"
+    + pad2(cfg.minute || 0);
+  timeRow.appendChild(timeIn);
+  // Retention.
+  const keepRow = mkRow("Keep the newest");
+  const keepIn = document.createElement("input");
+  keepIn.type = "number";
+  keepIn.min = "1";
+  keepIn.max = "30";
+  keepIn.value = String(cfg.keep || 7);
+  keepIn.setAttribute("aria-label",
+    "Scheduled backups to keep");
+  keepRow.appendChild(keepIn);
+  const keepTail = document.createElement("span");
+  keepTail.textContent = " scheduled backups "
+    + "(manual backups are never pruned)";
+  keepRow.appendChild(keepTail);
+  // On-charge (phone only - the desktop server has
+  // no battery to consult, and says so by omission).
+  let chargeBox = null;
+  if (st.platform === "phone") {
+    const chRow = mkRow("Only while charging");
+    chargeBox = document.createElement("input");
+    chargeBox.type = "checkbox";
+    chargeBox.checked = !!cfg.onChargeOnly;
+    chargeBox.setAttribute("aria-label",
+      "Only back up while charging");
+    chRow.appendChild(chargeBox);
+  }
+  // Next-run preview from the pure block.
+  const preview = dim("");
+  const readCfg = () => {
+    const [h, m] = (timeIn.value || "02:00")
+      .split(":").map((x) => parseInt(x, 10) || 0);
+    return { freq: freqSel.value,
+      weekday: parseInt(daySel.value, 10) || 0,
+      hour: h, minute: m,
+      keep: Math.min(30, Math.max(1,
+        parseInt(keepIn.value, 10) || 7)),
+      onChargeOnly: chargeBox
+        ? chargeBox.checked : !!cfg.onChargeOnly };
+  };
+  const refreshPreview = () => {
+    const c = readCfg();
+    daySel.disabled = c.freq !== "weekly";
+    const nx = sbNextSlot(c, Date.now());
+    preview.textContent = c.freq === "off"
+      ? "No next run - the schedule is off."
+      : "Next run with these settings: "
+        + new Date(nx).toLocaleString();
+  };
+  freqSel.onchange = refreshPreview;
+  daySel.onchange = refreshPreview;
+  timeIn.onchange = refreshPreview;
+  refreshPreview();
+  // Passphrase (write-only).
+  const pwRow = mkRow("Schedule passphrase");
+  const pwIn = document.createElement("input");
+  pwIn.type = "password";
+  pwIn.setAttribute("aria-label",
+    "Schedule passphrase");
+  pwIn.placeholder = st.hasPassphrase
+    ? "Saved - type to replace it"
+    : "8+ characters";
+  pwRow.appendChild(pwIn);
+  dim("The schedule passphrase is stored only in "
+    + "the app's credential store (the Android "
+    + "Keystore on the phone; encrypted in "
+    + "GhostIDE's app-data folder on desktop) - "
+    + "never in this project and never in web "
+    + "storage. Restoring a scheduled backup asks "
+    + "for it like any backup; if you forget it, "
+    + "scheduled backups cannot be restored.");
+  // Actions.
+  const saveRow = document.createElement("div");
+  saveRow.className = "findRow";
+  saveRow.textContent = "💾 Save schedule";
+  saveRow.onclick = async () => {
+    const body = { cfg: readCfg() };
+    if (pwIn.value) body.passphrase = pwIn.value;
+    const d = await postJson("/api/backup/schedule",
+      body);
+    if (d.error) { alert(d.error); return; }
+    openBackup();
+  };
+  box.appendChild(saveRow);
+  const runRow = document.createElement("div");
+  runRow.className = "findRow";
+  runRow.textContent = "▶ Run a scheduled backup now";
+  runRow.onclick = async () => {
+    const d = await postJson(
+      "/api/backup/schedule/run", {});
+    if (d.error) { alert(d.error); return; }
+    if (d.ran && !d.ran.ok)
+      alert("The backup did not run: "
+        + (d.ran.reason || "unknown reason"));
+    openBackup();
+  };
+  box.appendChild(runRow);
+  if (st.hasPassphrase) {
+    const clearRow = document.createElement("div");
+    clearRow.className = "findRow";
+    clearRow.textContent = "✖ Forget the saved "
+      + "schedule passphrase";
+    clearRow.onclick = async () => {
+      if (!confirm("Forget the saved schedule "
+          + "passphrase? Scheduled backups cannot "
+          + "run until a new one is saved."))
+        return;
+      const d = await postJson("/api/backup/schedule",
+        { clearPassphrase: true });
+      if (d.error) { alert(d.error); return; }
+      openBackup();
+    };
+    box.appendChild(clearRow);
+  }
+  // History for this workspace.
+  if (st.history && st.history.length) {
+    const hh = document.createElement("div");
+    hh.className = "findRow";
+    hh.textContent = "Schedule history";
+    box.appendChild(hh);
+    for (const h of st.history) {
+      dim((h.ok ? "✓ " : "✗ ")
+        + new Date((h.ts || 0) * 1000)
+          .toLocaleString()
+        + " · " + (h.file || h.source || "")
+        + (h.reason ? " · " + h.reason : ""));
+    }
   }
 }
 $("toolBackup").onclick = openBackup;

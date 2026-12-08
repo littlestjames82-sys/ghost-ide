@@ -615,3 +615,48 @@ we know about, stated plainly - most are trade-offs, not surprises.
 - Caps: 300 files, 512 KB per file (stated in the
   summary when hit). The scan refuses on SSH
   workspaces, like the other search entry points.
+
+## Scheduled backups (v3.55.0)
+- Schedules run only while the scheduler can: on
+  desktop, while GhostIDE is open (a daemon thread in
+  the server); on the phone, from an Android alarm
+  that does not survive a reboot or a force-stop -
+  this build takes no BOOT_COMPLETED permission, so
+  after a reboot the alarm is re-armed when GhostIDE
+  is next opened. A slot that passed meanwhile is
+  marked missed in the backup panel and offered as
+  Run now; it is never run late and never back-dated.
+- Scheduled backups inherit the manual backup's
+  limits: the whole workspace is zipped, so a
+  workspace over the 50 MB backup cap cannot be
+  backed up, manually or on a schedule (the failure
+  is recorded in the schedule history with its
+  reason). The backups land in the workspace's own
+  backups/ folder, like manual ones - moving them
+  somewhere safe is still the user's job.
+- The schedule passphrase is stored so unattended
+  runs can encrypt: in the Android Keystore token
+  store on the phone, wrapped in GhostIDE's app-data
+  folder on desktop. Anyone who can read the app's
+  private storage AND its key material can recover
+  it - the same trust boundary as the git token
+  store. Restoring asks for the passphrase as usual;
+  a forgotten schedule passphrase means scheduled
+  backups cannot be restored (manual backups are
+  unaffected - their passphrases are never saved).
+  The token store trims values, so the passphrase is
+  stored and used in its trimmed form.
+- Retention prunes scheduled backups only
+  (ghostide-backup-sched-* names), after successful
+  runs, and never below one. A scheduled backup
+  renamed by hand stops matching the pattern: it
+  will list as a manual backup and never be pruned.
+- The phone's on-charge option defers a run when
+  the phone is not charging: the slot is recorded
+  as deferred (shown as missed, with the reason)
+  rather than retried later that day.
+- Slot times are local wall-clock; a slot inside a
+  DST spring-forward gap fires at the next tick
+  after the gap on desktop and is delivered late by
+  Android on the phone - in both cases the backup
+  is stamped with the actual time it was made.

@@ -152,12 +152,12 @@ ck("CKPT java: checkpoint routes are NOT in sshAllowed",
        + "sshErrorJson")[0]));
 
 /* ---------- census ---------- */
-ck("CKPT census: 213 desktop / 162 Java route occurrences " +
+ck("CKPT census: 216 desktop / 165 Java route occurrences " +
    "(v3.52 +4 desktop checkpoint branches - list/diff in " +
    "do_GET, create/restore in do_POST; +3 Java branches)",
-   (serverPy.match(/parsed\.path ==/g) || []).length === 213 &&
+   (serverPy.match(/parsed\.path ==/g) || []).length === 216 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 162);
+     .length === 165);
 
 /* ---------- live drive of the @@TREECHKPT@@ block ---------- */
 const blkStart = src.indexOf("/*@@TREECHKPT@@*/");

@@ -1,4 +1,4 @@
-// v3.54.0 Code health scan.
+// v3.55.0 Code health scan.
 //
 // Static pins over the web sources and both servers,
 // plus a live drive of the extracted @@HEALTHSCAN@@
@@ -89,16 +89,16 @@ ck("HEALTH web: panel, button, i18n, palette, thresholds kept locally",
 ck("HEALTH servers: no /api/healthscan route exists on either server (the feature is client-side by design)",
    !serverPy.includes("/api/healthscan") &&
    !ideServer.includes("/api/healthscan"));
-ck("HEALTH census: 213 desktop / 162 Java route occurrences (unchanged)",
-   (serverPy.match(/parsed\.path ==/g) || []).length === 213 &&
+ck("HEALTH census: 216 desktop / 165 Java route occurrences (unchanged)",
+   (serverPy.match(/parsed\.path ==/g) || []).length === 216 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 162);
-ck("HEALTH train: versions on 3.54.0 / 253, permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.54.0"') &&
+     .length === 165);
+ck("HEALTH train: versions on 3.55.0 / 254, permissions still exactly 8",
+   serverPy.includes('APP_VERSION = "3.55.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.54.0";') &&
-   manifestXml.includes('android:versionName="3.54.0"') &&
-   manifestXml.includes('android:versionCode="253"') &&
+     'static final String VERSION = "3.55.0";') &&
+   manifestXml.includes('android:versionName="3.55.0"') &&
+   manifestXml.includes('android:versionCode="254"') &&
    count(manifestXml, "<uses-permission") === 8);
 
 /* ---------- live drive of the @@HEALTHSCAN@@ block ---------- */

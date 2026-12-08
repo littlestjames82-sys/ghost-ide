@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.54.0"
+APP_VERSION = "3.55.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -1859,6 +1859,518 @@ def _tree_ckpt_restore(ckid):
     result["checkpoint"] = ckid
     result["safetyCheckpoint"] = safety["id"]
     return result
+
+
+# ---------------- v3.55: scheduled encrypted backups ----
+# The manual encrypted backup (G17, /api/backup/create)
+# gains a scheduler. A schedule is per workspace: off /
+# daily / weekly (weekday + local time), a retention
+# count, and a passphrase the user saves FOR THE
+# SCHEDULE. That passphrase is the one deliberate
+# exception to the backup panel's "never saved" rule,
+# and it is held to the credential-store standard:
+# encrypted at rest in the app-data area (a random key
+# in DATA_DIR/backup-sched.key, mode 0600; the wrap is
+# the backup format v1 construction - PBKDF2 +
+# HMAC keystream, encrypt-then-MAC - keyed by that
+# file, stdlib only; the ciphertext lives in
+# DATA_DIR/backup-schedules.json). It is never written
+# to the workspace, never to web storage, and the API
+# only ever reports whether one is saved. On the phone
+# the same passphrase lives in the Android-Keystore
+# store (GitTokenKeystore.forBackup). Restoring a
+# scheduled backup asks for the passphrase exactly like
+# a manual one; lose it and those backups are
+# unrecoverable, by the same design as G17.
+#
+# Scheduled backups are written by the very same code
+# path as manual ones (_backup_write), so the envelope
+# format is identical; only the file name differs
+# (ghostide-backup-sched-<stamp>.ghostbak), which is
+# what tags them in the backup list and what retention
+# is allowed to prune. Retention NEVER touches a
+# manual backup and never prunes a workspace below one
+# scheduled backup.
+#
+# The desktop scheduler is a daemon thread in this
+# process: it runs while GhostIDE is open, and the
+# panel copy says exactly that. A slot that came due
+# while the server was off is NOT run late and never
+# back-dated: it is recorded as missed, the panel shows
+# "Backup missed on <date>", and Run now makes a backup
+# stamped with the actual time. The phone runs the same
+# state machine from an Android alarm (BackupSchedule /
+# BackupAlarmReceiver on that side).
+#
+# The routes are absent from SSH_ALLOWED_GET/POST, so
+# they refuse while an SSH remote workspace is active:
+# schedules are a local-workspace feature, and a
+# scheduled write into a remote tree was never part of
+# the SSH build's contract.
+import re as _sched_re
+import threading as _sched_threading
+
+SCHED_BK_NAME_RE = _sched_re.compile(
+    r"^ghostide-backup-sched-\d{8}-\d{6}\.ghostbak$")
+SCHED_BK_KEEP_DEFAULT = 7
+SCHED_BK_KEEP_MAX = 30
+SCHED_BK_HISTORY_MAX = 50
+_SCHED_BK_LOCK = _sched_threading.Lock()
+_SCHED_STARTED = [None]  # set by _sched_loop at start
+
+
+def _sched_cfg_clean(cfg):
+    """A validated schedule config, or the off config.
+    weekday is ISO (0 = Monday .. 6 = Sunday)."""
+    if not isinstance(cfg, dict):
+        return {"freq": "off", "weekday": 0, "hour": 2,
+                "minute": 0, "keep": SCHED_BK_KEEP_DEFAULT,
+                "onChargeOnly": False}
+    freq = cfg.get("freq")
+    if freq not in ("off", "daily", "weekly"):
+        freq = "off"
+    def _int(key, lo, hi, dflt):
+        try:
+            v = int(cfg.get(key))
+        except Exception:
+            return dflt
+        return v if lo <= v <= hi else dflt
+    return {
+        "freq": freq,
+        "weekday": _int("weekday", 0, 6, 0),
+        "hour": _int("hour", 0, 23, 2),
+        "minute": _int("minute", 0, 59, 0),
+        "keep": _int("keep", 1, SCHED_BK_KEEP_MAX,
+                     SCHED_BK_KEEP_DEFAULT),
+        "onChargeOnly": bool(cfg.get("onChargeOnly")),
+    }
+
+
+def _sched_slot_ts(day, cfg):
+    import datetime as _dt
+    return _dt.datetime(
+        day.year, day.month, day.day,
+        cfg["hour"], cfg["minute"]).timestamp()
+
+
+def sched_next_slot(cfg, after_ts):
+    """The next slot strictly after after_ts (epoch
+    seconds, local wall-clock), or None when the
+    schedule is off. Pure: the JS @@SCHEDBACKUP@@ block
+    and BackupSchedule.java mirror this exactly."""
+    cfg = _sched_cfg_clean(cfg)
+    if cfg["freq"] == "off":
+        return None
+    import datetime as _dt
+    day0 = _dt.datetime.fromtimestamp(after_ts).date()
+    for add in range(0, 9):
+        day = day0 + _dt.timedelta(days=add)
+        if cfg["freq"] == "weekly" \
+                and day.weekday() != cfg["weekday"]:
+            continue
+        ts = _sched_slot_ts(day, cfg)
+        if ts > after_ts:
+            return ts
+    return None
+
+
+def sched_latest_slot(cfg, now_ts):
+    """The most recent slot at or before now_ts, or
+    None. Pure mirror of the JS/Java logic."""
+    cfg = _sched_cfg_clean(cfg)
+    if cfg["freq"] == "off":
+        return None
+    import datetime as _dt
+    day0 = _dt.datetime.fromtimestamp(now_ts).date()
+    for sub in range(0, 9):
+        day = day0 - _dt.timedelta(days=sub)
+        if cfg["freq"] == "weekly" \
+                and day.weekday() != cfg["weekday"]:
+            continue
+        ts = _sched_slot_ts(day, cfg)
+        if ts <= now_ts:
+            return ts
+    return None
+
+
+def sched_evaluate(cfg, last_slot, now_ts, started_ts):
+    """What the scheduler owes for one workspace:
+    ("run", slot) when a slot came due at or after the
+    scheduler started, ("missed", slot) when the newest
+    unaccounted slot predates the scheduler's start
+    (the app was off: never run late, never back-date),
+    or (None, None). Pure mirror of the JS/Java logic."""
+    cfg = _sched_cfg_clean(cfg)
+    if cfg["freq"] == "off":
+        return (None, None)
+    slot = sched_latest_slot(cfg, now_ts)
+    if slot is None or slot <= (last_slot or 0):
+        return (None, None)
+    if slot < started_ts:
+        return ("missed", slot)
+    return ("run", slot)
+
+
+def sched_prune_plan(names_asc, keep):
+    """Which scheduled-backup file names to delete:
+    all but the newest `keep` of the ascending-sorted
+    names. keep is clamped to >= 1, so the plan can
+    never empty the set. Pure mirror."""
+    keep = max(1, int(keep))
+    if len(names_asc) <= keep:
+        return []
+    return list(names_asc[:len(names_asc) - keep])
+
+
+def _sched_sanitize(reason, ws_str):
+    """A failure reason safe for history/notifications:
+    the workspace's absolute path collapses to its
+    folder name, so a raw IO error cannot leak a path."""
+    r = str(reason or "")
+    if ws_str and ws_str in r:
+        r = r.replace(ws_str, Path(ws_str).name)
+    return r[:300]
+
+
+def _sched_store_path():
+    return DATA_DIR / "backup-schedules.json"
+
+
+def _sched_store_load():
+    try:
+        raw = json.loads(
+            _sched_store_path().read_text())
+    except Exception:
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    if not isinstance(raw.get("workspaces"), dict):
+        raw["workspaces"] = {}
+    if not isinstance(raw.get("history"), list):
+        raw["history"] = []
+    raw["pausedAll"] = bool(raw.get("pausedAll"))
+    return raw
+
+
+def _sched_store_save(store):
+    p = _sched_store_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(store, indent=1))
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(p)
+
+
+def _sched_entry(store, ws_str):
+    e = store["workspaces"].get(ws_str)
+    if not isinstance(e, dict):
+        e = {}
+        store["workspaces"][ws_str] = e
+    e["cfg"] = _sched_cfg_clean(e.get("cfg"))
+    return e
+
+
+def _sched_key_bytes():
+    """The at-rest key for saved schedule passphrases:
+    32 random bytes in DATA_DIR/backup-sched.key
+    (0600), created on first use. This mirrors the
+    phone's Keystore pattern (key and ciphertext in
+    different places, the key never in the same file
+    as what it protects)."""
+    kp = DATA_DIR / "backup-sched.key"
+    try:
+        raw = kp.read_bytes()
+        if len(raw) == 32:
+            return raw
+    except OSError:
+        pass
+    raw = _secrets.token_bytes(32)
+    kp.parent.mkdir(parents=True, exist_ok=True)
+    kp.write_bytes(raw)
+    try:
+        os.chmod(kp, 0o600)
+    except OSError:
+        pass
+    return raw
+
+
+def _sched_pw_encrypt(pw):
+    """Wrap a schedule passphrase for storage in the
+    schedules JSON: PBKDF2-HMAC-SHA256 (200k rounds,
+    keyed by the key file's hex) derives an encryption
+    + MAC key pair, the passphrase is XORed with the
+    HMAC keystream and the MAC covers
+    salt || nonce || ciphertext - the backup format
+    v1 construction (_bk_keys/_bk_crypt), in stdlib,
+    so the wrap works on every desktop build including
+    ones without the cryptography package. The blob is
+    a small JSON string of base64 fields."""
+    import base64 as _b64
+    import hashlib as _hl
+    import hmac as _hm
+    key_hex = _sched_key_bytes().hex()
+    salt = _secrets.token_bytes(16)
+    nonce = _secrets.token_bytes(16)
+    enc_key, mac_key = _bk_keys(key_hex, salt, BACKUP_ITER)
+    ct = _bk_crypt(enc_key, nonce, pw.encode("utf-8"))
+    mac = _hm.new(mac_key, salt + nonce + ct,
+                  _hl.sha256).digest()
+    return json.dumps({
+        "salt": _b64.b64encode(salt).decode(),
+        "nonce": _b64.b64encode(nonce).decode(),
+        "mac": _b64.b64encode(mac).decode(),
+        "data": _b64.b64encode(ct).decode()})
+
+
+def _sched_pw_decrypt(blob):
+    if not blob:
+        return None
+    import base64 as _b64
+    import hashlib as _hl
+    import hmac as _hm
+    try:
+        env = json.loads(blob)
+        salt = _b64.b64decode(env["salt"])
+        nonce = _b64.b64decode(env["nonce"])
+        mac = _b64.b64decode(env["mac"])
+        ct = _b64.b64decode(env["data"])
+        enc_key, mac_key = _bk_keys(
+            _sched_key_bytes().hex(), salt, BACKUP_ITER)
+        want = _hm.new(mac_key, salt + nonce + ct,
+                       _hl.sha256).digest()
+        if not _hm.compare_digest(mac, want):
+            return None
+        return _bk_crypt(
+            enc_key, nonce, ct).decode("utf-8")
+    except Exception:
+        return None
+
+
+def _backup_write(ws, pw, scheduled):
+    """The /api/backup/create code path, parameterised
+    by workspace so the scheduler can back up a project
+    that is not the one on screen. Same zip set, same
+    envelope, same caps and prechecks as a manual
+    backup; `scheduled` only changes the file name.
+    Returns {name, files, bytes, size}; raises
+    ValueError with the route's own messages."""
+    if len(pw) < 8:
+        raise ValueError(
+            "passphrase needs at least 8 characters")
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    total = 0
+    count = 0
+    with zipfile.ZipFile(buf, "w",
+                         zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(ws.rglob("*")):
+            rel = p.relative_to(ws)
+            if any(part.startswith(".")
+                   for part in rel.parts):
+                continue
+            if rel.parts and rel.parts[0] == "backups":
+                continue
+            if p.suffix == ".ghostbak":
+                continue
+            if not p.is_file():
+                continue
+            total += p.stat().st_size
+            count += 1
+            if total > 50 * 1024 * 1024:
+                raise ValueError(
+                    "workspace is over the 50 MB "
+                    "backup cap")
+            z.write(p, str(rel))
+    env = backup_encrypt(pw, buf.getvalue(), count, total)
+    import shutil as _sh_bk
+    if not _space_ok(_sh_bk.disk_usage(ws).free,
+                     len(env.encode("utf-8"))):
+        raise ValueError(
+            "not enough free space to write the "
+            "backup file")
+    out_dir = ws / "backups"
+    out_dir.mkdir(exist_ok=True)
+    name = ("ghostide-backup-"
+            + ("sched-" if scheduled else "")
+            + time.strftime("%Y%m%d-%H%M%S")
+            + ".ghostbak")
+    (out_dir / name).write_text(env)
+    return {"name": name, "files": count, "bytes": total,
+            "size": len(env)}
+
+
+def _sched_prune_files(ws, keep):
+    bdir = ws / "backups"
+    if not bdir.is_dir():
+        return []
+    names = sorted(
+        f.name for f in bdir.iterdir()
+        if f.is_file() and SCHED_BK_NAME_RE.match(f.name))
+    gone = []
+    for name in sched_prune_plan(names, keep):
+        try:
+            (bdir / name).unlink()
+            gone.append(name)
+        except OSError:
+            pass
+    return gone
+
+
+def _sched_record(store, ws_str, ok, reason, fname,
+                  source, ts=None):
+    ts = time.time() if ts is None else ts
+    entry = {"ts": ts, "workspace": ws_str,
+             "name": Path(ws_str).name,
+             "ok": bool(ok),
+             "reason": _sched_sanitize(reason, ws_str),
+             "file": fname or None, "source": source}
+    store["history"].append(entry)
+    store["history"] = store["history"][
+        -SCHED_BK_HISTORY_MAX:]
+    return entry
+
+
+def _sched_run_one(ws_str, slot_ts, source):
+    """One scheduled (or Run-now) backup for a workspace
+    path. Never raises: the outcome lands in the store
+    (history + per-workspace last-run state) and the
+    history entry is returned."""
+    ws = Path(ws_str)
+    with _SCHED_BK_LOCK:
+        store = _sched_store_load()
+        entry = _sched_entry(store, ws_str)
+        pw = _sched_pw_decrypt(entry.get("pwEnc"))
+        keep = entry["cfg"]["keep"]
+    ok = False
+    reason = ""
+    fname = None
+    if pw is None:
+        reason = ("no schedule passphrase is saved for "
+                  "this workspace")
+    elif not ws.is_dir():
+        reason = "the workspace folder no longer exists"
+    else:
+        try:
+            res = _backup_write(ws, pw, True)
+            fname = res["name"]
+            ok = True
+        except Exception as e:
+            reason = str(e)
+    with _SCHED_BK_LOCK:
+        store = _sched_store_load()
+        entry = _sched_entry(store, ws_str)
+        now = time.time()
+        entry["lastRunTs"] = now
+        entry["lastOk"] = ok
+        entry["lastReason"] = _sched_sanitize(
+            reason, ws_str)
+        if slot_ts:
+            entry["lastSlot"] = max(
+                float(entry.get("lastSlot") or 0),
+                float(slot_ts))
+        if ok:
+            entry["missedSlot"] = None
+        rec = _sched_record(store, ws_str, ok, reason,
+                            fname, source)
+        _sched_store_save(store)
+    if ok:
+        try:
+            _sched_prune_files(ws, keep)
+        except Exception:
+            pass
+    return rec
+
+
+def _sched_mark_missed(ws_str, slot_ts):
+    with _SCHED_BK_LOCK:
+        store = _sched_store_load()
+        entry = _sched_entry(store, ws_str)
+        entry["lastSlot"] = max(
+            float(entry.get("lastSlot") or 0),
+            float(slot_ts))
+        entry["missedSlot"] = slot_ts
+        _sched_record(
+            store, ws_str, False,
+            "missed: GhostIDE was not running at the "
+            "scheduled time", None, "missed",
+            ts=slot_ts)
+        _sched_store_save(store)
+
+
+def _sched_tick():
+    store = _sched_store_load()
+    if store.get("pausedAll"):
+        return
+    now = time.time()
+    started = _SCHED_STARTED[0] or now
+    for ws_str, raw in list(
+            store.get("workspaces", {}).items()):
+        if not isinstance(raw, dict):
+            continue
+        cfg = _sched_cfg_clean(raw.get("cfg"))
+        if cfg["freq"] == "off":
+            continue
+        act, slot = sched_evaluate(
+            cfg, raw.get("lastSlot"), now, started)
+        if act == "missed":
+            _sched_mark_missed(ws_str, slot)
+        elif act == "run":
+            _sched_run_one(ws_str, slot, "schedule")
+
+
+def _sched_loop():
+    _SCHED_STARTED[0] = time.time()
+    while True:
+        try:
+            _sched_tick()
+        except Exception:
+            pass
+        time.sleep(20)
+
+
+def _sched_iso(ts):
+    if not ts:
+        return None
+    return time.strftime(
+        "%Y-%m-%dT%H:%M:%S", time.localtime(ts))
+
+
+def _sched_state(ws_str):
+    """The schedule panel's view of one workspace."""
+    with _SCHED_BK_LOCK:
+        store = _sched_store_load()
+        entry = _sched_entry(store, ws_str)
+        cfg = entry["cfg"]
+        now = time.time()
+        nxt = sched_next_slot(cfg, now)
+        hist = [h for h in store["history"]
+                if h.get("workspace") == ws_str]
+        hist = list(reversed(hist))[:10]
+        missed = entry.get("missedSlot")
+        return {
+            "ok": True, "platform": "desktop",
+            "workspace": ws_str,
+            "pausedAll": bool(store.get("pausedAll")),
+            "cfg": cfg,
+            "hasPassphrase": bool(entry.get("pwEnc")),
+            "nextRun": nxt,
+            "nextRunIso": _sched_iso(nxt),
+            "lastRunTs": entry.get("lastRunTs"),
+            "lastRunIso": _sched_iso(
+                entry.get("lastRunTs")),
+            "lastOk": entry.get("lastOk"),
+            "lastReason": entry.get("lastReason") or "",
+            "missedSlot": missed,
+            "missedIso": _sched_iso(missed),
+            "lastRestoreTs": entry.get("lastRestoreTs"),
+            "lastRestoreIso": _sched_iso(
+                entry.get("lastRestoreTs")),
+            "history": hist,
+        }
 
 
 # ---------------- v3.31: mega-file chunk reads ----------------
@@ -10067,6 +10579,14 @@ class Handler(SimpleHTTPRequestHandler):
                         {"record": json.loads(p.read_text())})
                 return self.send_json(
                     {"runs": _list_agent_runs()})
+            if parsed.path == "/api/backup/schedule":
+                # v3.55: this workspace's backup
+                # schedule state (config, next run,
+                # missed slot, history). The saved
+                # passphrase is never in the response -
+                # only whether one exists.
+                return self.send_json(
+                    _sched_state(str(WORKSPACE)))
             if parsed.path == "/api/checkpoints":
                 # v3.52: whole-tree agent checkpoints,
                 # stored in the app-data area (see the
@@ -10960,57 +11480,78 @@ class Handler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/backup/create":
                 data = self.read_json()
                 pw = str(data.get("passphrase", ""))
-                if len(pw) < 8:
-                    raise ValueError(
-                        "passphrase needs at least 8 characters")
-                import io
-                import zipfile
-                buf = io.BytesIO()
-                total = 0
-                count = 0
-                with zipfile.ZipFile(buf, "w",
-                                     zipfile.ZIP_DEFLATED) as z:
-                    for p in sorted(WORKSPACE.rglob("*")):
-                        rel = p.relative_to(WORKSPACE)
-                        if any(part.startswith(".")
-                               for part in rel.parts):
-                            continue
-                        if rel.parts and rel.parts[0] == "backups":
-                            continue
-                        if p.suffix == ".ghostbak":
-                            continue
-                        if not p.is_file():
-                            continue
-                        total += p.stat().st_size
-                        count += 1
-                        if total > 50 * 1024 * 1024:
-                            raise ValueError(
-                                "workspace is over the 50 MB "
-                                "backup cap")
-                        z.write(p, str(rel))
-                env = backup_encrypt(pw, buf.getvalue(),
-                                     count, total)
-                # v2.34: refuse up front when the disk
-                # cannot hold the envelope, instead of
-                # dying mid-write with a truncated
-                # .ghostbak left behind.
-                import shutil as _sh_create
-                if not _space_ok(
-                        _sh_create.disk_usage(WORKSPACE).free,
-                        len(env.encode("utf-8"))):
-                    raise ValueError(
-                        "not enough free space to write "
-                        "the backup file")
-                out_dir = WORKSPACE / "backups"
-                out_dir.mkdir(exist_ok=True)
-                name = ("ghostide-backup-"
-                        + time.strftime("%Y%m%d-%H%M%S")
-                        + ".ghostbak")
-                (out_dir / name).write_text(env)
+                # v3.55: the zip + envelope work lives
+                # in _backup_write now, shared with the
+                # scheduled-backup runner; the response
+                # shape is unchanged.
+                res = _backup_write(WORKSPACE, pw, False)
                 return self.send_json({
-                    "ok": True, "path": "backups/" + name,
-                    "files": count, "bytes": total,
-                    "size": len(env)})
+                    "ok": True,
+                    "path": "backups/" + res["name"],
+                    "files": res["files"],
+                    "bytes": res["bytes"],
+                    "size": res["size"]})
+            if parsed.path == "/api/backup/schedule":
+                # v3.55: save this workspace's backup
+                # schedule. The passphrase is write-only:
+                # it is encrypted into the app-data store
+                # here and no route ever returns it.
+                data = self.read_json()
+                ws_str = str(WORKSPACE)
+                if data.get("action") == "drill":
+                    rel = str(data.get("path", ""))
+                    name = rel.split("/")[-1]
+                    target = WORKSPACE / "backups" / name
+                    if rel != "backups/" + name \
+                            or not SCHED_BK_NAME_RE.match(
+                                name) \
+                            or not target.is_file():
+                        raise ValueError(
+                            "not a scheduled backup "
+                            "of this workspace")
+                    with _SCHED_BK_LOCK:
+                        store = _sched_store_load()
+                        entry = _sched_entry(store, ws_str)
+                        entry["lastRestoreTs"] = time.time()
+                        entry["lastRestoreFile"] = name
+                        _sched_store_save(store)
+                    return self.send_json(
+                        _sched_state(ws_str))
+                with _SCHED_BK_LOCK:
+                    store = _sched_store_load()
+                    entry = _sched_entry(store, ws_str)
+                    if "pausedAll" in data:
+                        store["pausedAll"] = bool(
+                            data.get("pausedAll"))
+                    if isinstance(data.get("cfg"), dict):
+                        entry["cfg"] = _sched_cfg_clean(
+                            data["cfg"])
+                    if data.get("clearPassphrase"):
+                        entry["pwEnc"] = None
+                    pw = data.get("passphrase")
+                    if isinstance(pw, str) and pw:
+                        if len(pw) < 8:
+                            raise ValueError(
+                                "passphrase needs at "
+                                "least 8 characters")
+                        entry["pwEnc"] = _sched_pw_encrypt(
+                            pw)
+                    _sched_store_save(store)
+                return self.send_json(
+                    _sched_state(ws_str))
+            if parsed.path == "/api/backup/schedule/run":
+                # v3.55: Run now - a real backup stamped
+                # with the actual time, never back-dated
+                # to the missed slot.
+                self.read_json()
+                ws_str = str(WORKSPACE)
+                cfg = _sched_state(ws_str)["cfg"]
+                slot = sched_latest_slot(cfg, time.time())
+                rec = _sched_run_one(
+                    ws_str, slot, "manual-run")
+                state = _sched_state(ws_str)
+                state["ran"] = rec
+                return self.send_json(state)
             if parsed.path == "/api/backup/inspect":
                 data = self.read_json()
                 pw = str(data.get("passphrase", ""))
@@ -12940,6 +13481,12 @@ def main():
     # v2.33: an interrupted restore is rolled back
     # before the server serves anything.
     _restore_reconcile()
+    # v3.55: the scheduled-backup daemon thread. It
+    # runs while GhostIDE is open; slots that passed
+    # while it was off are marked missed at the first
+    # tick, never run late (see the SCHED section).
+    _sched_threading.Thread(target=_sched_loop,
+                            daemon=True).start()
     import threading as _threading
     lan = HOST not in ("127.0.0.1", "localhost", "::1")
     servers = []
