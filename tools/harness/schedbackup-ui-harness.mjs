@@ -1,4 +1,4 @@
-// v3.58.0 Scheduled encrypted backups.
+// v3.59.0 Scheduled encrypted backups.
 //
 // Static pins over the web sources, both servers and
 // the Android shell, plus a live drive of the
@@ -133,8 +133,8 @@ ck("SCHED py: the scheduler thread starts in main and " +
    serverPy.includes("target=_sched_loop") &&
    serverPy.includes('DATA_DIR / "backup-schedules.json"') &&
    serverPy.includes('DATA_DIR / "backup-sched.key"'));
-ck("SCHED py: version train at 3.58.0",
-   serverPy.includes('APP_VERSION = "3.58.0"'));
+ck("SCHED py: version train at 3.59.0",
+   serverPy.includes('APP_VERSION = "3.59.0"'));
 
 /* ---------- phone ---------- */
 ck("SCHED java: the three schedule routes exist in " +
@@ -179,11 +179,11 @@ ck("SCHED manifest: the alarm receiver is registered " +
      + '.SCHEDULE_EXACT_ALARM"'));
 
 /* ---------- census ---------- */
-ck("SCHED census: 216 desktop / 165 Java route " +
+ck("SCHED census: 219 desktop / 168 Java route " +
    "occurrences (+3 schedule routes per server)",
-   (serverPy.match(/parsed\.path ==/g) || []).length === 216 &&
+   (serverPy.match(/parsed\.path ==/g) || []).length === 219 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 165);
+     .length === 168);
 
 /* ---------- live drive of the @@SCHEDBACKUP@@ block ---------- */
 const blkStart = src.indexOf("/*@@SCHEDBACKUP@@*/");

@@ -1,4 +1,4 @@
-// v3.58.0 Visual merge-conflict editor.
+// v3.59.0 Visual merge-conflict editor.
 //
 // Static pins over the web sources and both servers,
 // plus a live drive of the extracted @@MERGEVIZ@@
@@ -248,8 +248,8 @@ ck("MV server: phone flags binary conflicts in " +
    ideServer.includes("working.indexOf('\\0')"));
 ck("MV server: the resolver adds no routes to " +
    "either server (census unchanged)",
-   count(serverPy, 'if parsed.path == "/api/') === 215 &&
-   count(ideServer, 'path.equals("/api') === 165);
+   count(serverPy, 'if parsed.path == "/api/') === 218 &&
+   count(ideServer, 'path.equals("/api') === 168);
 
 console.log("MERGEVIZ: " + passed + " passed, " +
   failed + " failed");

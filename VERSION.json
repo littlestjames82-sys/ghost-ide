@@ -1,14 +1,14 @@
 {
  "android": {
-  "version": "3.58.0",
-  "versionCode": 257
+  "version": "3.59.0",
+  "versionCode": 258
  },
  "desktop": {
   "manifest": "https://downloads.ghostdeveloperstudio.com/latest.json",
-  "version": "3.58.0"
+  "version": "3.59.0"
  },
- "latest": "3.58.0",
- "notes": "3.58.0: Git time machine. A Time machine panel (Tools, for the current file) and a Project timeline (from the Git panel) walk git history through parameter extensions of the existing endpoints - no new routes: the file timeline uses git log --follow with each commit carrying the file's name AT that commit, so revisions read byte-exact even across a rename; a file at a revision is read as bytes, so a binary revision is flagged with its size, never garbled; revision diffs (vs current, vs the previous revision) pair renames instead of reporting delete + add; whole-file Blame (at HEAD) groups lines by commit. Restore writes a revision through the editor and the normal save path - Local History snapshots the current content first, git sees an ordinary uncommitted change, and the feature contains no reset, checkout, rebase or commit action anywhere. Untracked files and non-repo workspaces say so plainly and point at Local History.",
+ "latest": "3.59.0",
+ "notes": "3.59.0: Live-reload web preview + QR. Tools -> Web preview serves the current project from the IDE server under /preview/ with a reload script injected into HTML responses only (the file on disk and through the file API stays byte-identical): IDE saves reload connected pages at once, CSS-only changes swap stylesheets without a full reload, and edits made outside the IDE are picked up by a 1.5-second stat poller. Sharing is off by default (this device only); turning it on shows the LAN link and a QR code for a second device, with the exposure stated in plain words. The preview mints its own token scoped to /preview/* only (the pair token never travels in a URL); a non-loopback caller needs sharing on AND that token, serving never escapes the workspace, and stopping the preview kills the token. On the phone, sharing rebinds the server to the LAN while the preview runs and binds back at stop. QR codes are generated on-device by a new encoder written for GhostIDE (byte mode, level M, versions 1-10), verified by an independent decoder in the harness.",
  "url": "https://github.com/littlestjames82-sys/ghost-ide/releases",
- "version": "3.58.0"
+ "version": "3.59.0"
 }

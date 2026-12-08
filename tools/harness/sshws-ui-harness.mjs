@@ -170,7 +170,7 @@ ck("SSHWS desktop: the remote guard allowlists only " +
    serverPy.includes("SSH_ALLOWED_GET") &&
    serverPy.includes("SSH_ALLOWED_POST") &&
    serverPy.includes("def ssh_guard(") &&
-   (serverPy.match(/parsed\.path ==/g) || []).length === 216);
+   (serverPy.match(/parsed\.path ==/g) || []).length === 219);
 ck("SSHWS desktop: no fallback from key to password " +
    "auth, and key auth never prompts",
    serverPy.includes("PasswordAuthentication=no") &&
@@ -195,20 +195,20 @@ ck("SSHWS phone: the key lives in the encrypted store " +
    ideServer.includes('"/api/ssh/disconnect"') &&
    ideServer.includes('"/api/ssh/pubkey"') &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 165);
+     .length === 168);
 ck("SSHWS phone: staging script ships the four " +
    "OpenSSH clients as lib*bin.so",
    assemble.includes("libsshbin.so") &&
    assemble.includes("libsftpbin.so") &&
    assemble.includes("libsshkeygenbin.so") &&
    assemble.includes("libsshkeyscanbin.so"));
-ck("SSHWS versions: 3.58.0 / 257 across the sources, " +
+ck("SSHWS versions: 3.59.0 / 258 across the sources, " +
    "permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.58.0"') &&
-   manifestXml.includes('android:versionCode="257"') &&
+   manifestXml.includes('android:versionName="3.59.0"') &&
+   manifestXml.includes('android:versionCode="258"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.58.0"') &&
-   ideServer.includes('VERSION = "3.58.0"'));
+   serverPy.includes('APP_VERSION = "3.59.0"') &&
+   ideServer.includes('VERSION = "3.59.0"'));
 
 console.log("SSHWS HARNESS: " + passed + " passed, " +
             failed + " failed");

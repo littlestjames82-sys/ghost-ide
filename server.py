@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.58.0"
+APP_VERSION = "3.59.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -9686,6 +9686,242 @@ def _restore_reconcile():
         shutil.rmtree(root, ignore_errors=True)
 
 
+# ---------------- v3.59: live-reload web preview ----------------
+# "Preview" for an HTML entry file serves the workspace
+# statically under /preview/<path> with a small reload
+# script injected into HTML responses ONLY (the bytes on
+# disk are never touched; the file API keeps returning
+# the file exactly as written). Connected pages long-poll
+# /preview/__events; when a file changes they reload, or
+# swap stylesheets in place when only CSS changed.
+#
+# Change detection is two-layered and stated honestly in
+# the panel: saves through this server's own file routes
+# bump the generation at once, and a poller thread
+# re-stats the tree every PREVIEW_POLL_SECONDS to catch
+# edits made outside the IDE (that is the detection
+# latency for external edits; there is no filesystem
+# watcher in either server).
+#
+# Security posture: the pair token is a header credential
+# and never travels in a URL, so the preview mints its
+# OWN token, scoped to /preview/* only, born at start and
+# dead at stop. Loopback needs no token (the standing
+# trust boundary). A non-loopback caller is served only
+# while LAN sharing is on AND it presents the preview
+# token (the ?k= link, then a cookie the first hit sets).
+# Serving never escapes the workspace root: every path
+# goes through safe_path. While an SSH workspace is
+# active the local tree is not what the user sees, so
+# serving refuses with the ssh code, like the API guard.
+
+PREVIEW = {
+    "active": False, "entry": None, "share": False,
+    "token": None, "gen": 0, "lastFiles": [],
+    "lastCssOnly": False, "startedAt": None,
+    "workspace": None, "pollCapped": False,
+}
+PREVIEW_LOCK = _threading.Lock()
+PREVIEW_POLL_SECONDS = 1.5
+PREVIEW_FILE_CAP = 8000
+PREVIEW_SKIP_DIRS = {".git", "node_modules", ".ghostide",
+                     ".ghostide-history", "__pycache__"}
+
+PREVIEW_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json",
+    ".map": "application/json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png", ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".webp": "image/webp", ".ico": "image/x-icon",
+    ".bmp": "image/bmp",
+    ".woff": "font/woff", ".woff2": "font/woff2",
+    ".ttf": "font/ttf", ".otf": "font/otf",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".xml": "text/xml; charset=utf-8",
+    ".mp4": "video/mp4", ".webm": "video/webm",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav",
+    ".pdf": "application/pdf",
+}
+
+# The injected reload client. __GEN__ is replaced with
+# the generation at serve time so a fresh load does not
+# reload itself; the token is never in the script (the
+# cookie set by the first ?k= hit authenticates the
+# polls, and loopback needs nothing).
+PREVIEW_SNIPPET = (
+    "<script>/* GhostIDE live preview */"
+    "(function(){var gen=__GEN__;"
+    "function poll(){"
+    "fetch(\"/preview/__events?since=\"+gen,"
+    "{credentials:\"same-origin\"})"
+    ".then(function(r){return r.json();})"
+    ".then(function(d){"
+    "if(d&&typeof d.gen===\"number\"&&d.gen!==gen){"
+    "if(d.cssOnly){"
+    "var ls=document.querySelectorAll("
+    "\"link[rel=stylesheet]\");"
+    "for(var i=0;i<ls.length;i++){"
+    "var h=ls[i].getAttribute(\"href\");"
+    "if(h)ls[i].setAttribute(\"href\","
+    "h.split(\"?\")[0]+\"?__pv=\"+d.gen);}"
+    "gen=d.gen;setTimeout(poll,300);"
+    "}else{location.reload();}"
+    "}else{setTimeout(poll,300);}})"
+    ".catch(function(){setTimeout(poll,2000);});}"
+    "poll();})();</script>")
+
+
+def _preview_inject(text, gen):
+    """Insert the reload snippet before the last
+    </body>, or append it when the page has none. Pure:
+    the harness drives this directly."""
+    snip = PREVIEW_SNIPPET.replace(
+        "__GEN__", str(int(gen)))
+    i = text.lower().rfind("</body>")
+    if i >= 0:
+        return text[:i] + snip + text[i:]
+    return text + snip
+
+
+def _preview_gate(is_loopback, active, share,
+                  expected_token, given_token):
+    """The /preview/* gate as a pure decision:
+    (0, None) allows; anything else is (status, error).
+    Never weaker than the pair posture: non-loopback
+    needs sharing on AND the scoped preview token."""
+    if not active:
+        return (404, "web preview is off")
+    if is_loopback:
+        return (0, None)
+    if not share:
+        return (403, "LAN sharing is off for this preview")
+    if not expected_token or not given_token:
+        return (403, "a valid preview link is required")
+    if not _secrets.compare_digest(
+            str(given_token), str(expected_token)):
+        return (403, "a valid preview link is required")
+    return (0, None)
+
+
+def _preview_content_type(name):
+    return PREVIEW_TYPES.get(
+        Path(name).suffix.lower(),
+        "application/octet-stream")
+
+
+def _preview_note_changes(changed):
+    if not changed:
+        return
+    with PREVIEW_LOCK:
+        if not PREVIEW["active"]:
+            return
+        PREVIEW["gen"] += 1
+        PREVIEW["lastFiles"] = list(changed)[:50]
+        PREVIEW["lastCssOnly"] = all(
+            str(f).lower().endswith(".css")
+            for f in changed)
+
+
+def _preview_note_change(rel):
+    _preview_note_changes([rel])
+
+
+def _preview_stop():
+    with PREVIEW_LOCK:
+        PREVIEW.update({
+            "active": False, "entry": None, "share": False,
+            "token": None, "lastFiles": [],
+            "lastCssOnly": False, "startedAt": None,
+            "workspace": None})
+
+
+def _preview_status_obj():
+    lan = HOST not in ("127.0.0.1", "localhost", "::1")
+    with PREVIEW_LOCK:
+        st = dict(PREVIEW)
+    return {
+        "active": st["active"], "entry": st["entry"],
+        "share": st["share"], "gen": st["gen"],
+        "token": st["token"] if st["active"] else None,
+        "lastFiles": st["lastFiles"],
+        "lastCssOnly": st["lastCssOnly"],
+        "startedAt": st["startedAt"],
+        "port": PORT, "lanMode": lan,
+        "tls": bool(TLS_STATE["active"]),
+        "ips": [ip for ip in _lan_ips()
+                if ip != "127.0.0.1"],
+        "pollSeconds": PREVIEW_POLL_SECONDS,
+        "pollCapped": st["pollCapped"]}
+
+
+def _preview_snapshot():
+    snap = {}
+    root = WORKSPACE
+    capped = False
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames
+                       if d not in PREVIEW_SKIP_DIRS]
+        for fn in filenames:
+            if len(snap) >= PREVIEW_FILE_CAP:
+                capped = True
+                break
+            fp = Path(dirpath) / fn
+            try:
+                st = fp.stat()
+            except OSError:
+                continue
+            try:
+                rel = str(fp.relative_to(root))
+            except ValueError:
+                continue
+            snap[rel] = (st.st_size, st.st_mtime_ns)
+        if capped:
+            break
+    return snap, capped
+
+
+def _preview_poll_loop():
+    """Catch edits made outside the IDE: while a preview
+    is active, re-stat the tree every
+    PREVIEW_POLL_SECONDS and diff against the last
+    snapshot. IDE saves bump the generation themselves,
+    so this is only the external-edit backstop."""
+    snap = None
+    while True:
+        try:
+            with PREVIEW_LOCK:
+                active = PREVIEW["active"]
+                ws = PREVIEW["workspace"]
+            if active and ws == str(WORKSPACE):
+                cur, capped = _preview_snapshot()
+                with PREVIEW_LOCK:
+                    PREVIEW["pollCapped"] = capped
+                if snap is None:
+                    snap = cur
+                else:
+                    changed = [
+                        k for k in cur
+                        if k not in snap
+                        or snap[k] != cur[k]]
+                    changed += [k for k in snap
+                                if k not in cur]
+                    if changed:
+                        _preview_note_changes(changed)
+                    snap = cur
+            else:
+                snap = None
+        except Exception:
+            pass
+        time.sleep(PREVIEW_POLL_SECONDS)
+
+
 class Handler(SimpleHTTPRequestHandler):
     # v2.35: a client that trickles or stalls a
     # request gets 30 s per blocking socket call,
@@ -9734,6 +9970,173 @@ class Handler(SimpleHTTPRequestHandler):
             # never route the partial body.
             raise ValueError("request body truncated")
         return json.loads(raw_body or b"{}")
+
+    # ---------- v3.59: web preview control + serving ----------
+    def _pv_loopback(self):
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
+    def _pv_status(self):
+        # The status carries the preview token, so -
+        # like the pairing code - it is host-only.
+        if not self._pv_loopback():
+            return self.send_json(
+                {"error": "web preview is controlled "
+                          "on the host"}, status=403)
+        return self.send_json(_preview_status_obj())
+
+    def _pv_start(self):
+        if not self._pv_loopback():
+            return self.send_json(
+                {"error": "web preview is controlled "
+                          "on the host"}, status=403)
+        data = self.read_json()
+        entry = str(data.get("entry") or "index.html")
+        if not entry.lower().endswith((".html", ".htm")):
+            return self.send_json(
+                {"error": "the preview entry must be an "
+                          "HTML file: " + entry}, status=400)
+        try:
+            p = safe_path(entry)
+        except ValueError as e:
+            return self.send_json(
+                {"error": str(e)}, status=400)
+        if not p.is_file():
+            return self.send_json(
+                {"error": "no such file in this "
+                          "workspace: " + entry}, status=400)
+        with PREVIEW_LOCK:
+            PREVIEW.update({
+                "active": True,
+                "entry": str(p.relative_to(WORKSPACE)),
+                "share": bool(data.get("share")),
+                "token": _secrets.token_hex(16),
+                "gen": 1, "lastFiles": [],
+                "lastCssOnly": False,
+                "startedAt": int(time.time()),
+                "workspace": str(WORKSPACE),
+                "pollCapped": False})
+        return self.send_json(_preview_status_obj())
+
+    def _pv_stop(self):
+        if not self._pv_loopback():
+            return self.send_json(
+                {"error": "web preview is controlled "
+                          "on the host"}, status=403)
+        _preview_stop()
+        return self.send_json(_preview_status_obj())
+
+    def _pv_serve(self, parsed):
+        if SSH_SESSION is not None:
+            return self.send_json(
+                {"error": SSH_REFUSAL,
+                 "code": "ssh-workspace"}, status=400)
+        qs = urllib.parse.parse_qs(parsed.query)
+        given = (qs.get("k") or [None])[0]
+        set_cookie = False
+        if not given:
+            for part in (self.headers.get("Cookie")
+                         or "").split(";"):
+                part = part.strip()
+                if part.startswith("ghostpreview="):
+                    given = part[len("ghostpreview="):]
+        else:
+            set_cookie = True
+        with PREVIEW_LOCK:
+            st = dict(PREVIEW)
+        status, err = _preview_gate(
+            self._pv_loopback(), st["active"], st["share"],
+            st["token"], given)
+        if err is not None:
+            return self.send_json(
+                {"error": err}, status=status)
+        cookie_hdr = None
+        if set_cookie and given:
+            cookie_hdr = ("ghostpreview=" + given
+                          + "; Path=/preview; HttpOnly; "
+                            "SameSite=Lax")
+        path = parsed.path
+        if path in ("/preview", "/preview/"):
+            loc = "/preview/" + urllib.parse.quote(
+                st["entry"] or "index.html")
+            if set_cookie and given:
+                loc += "?k=" + urllib.parse.quote(given)
+            self.send_response(302)
+            self.send_header("Location", loc)
+            if cookie_hdr:
+                self.send_header("Set-Cookie", cookie_hdr)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        rel = urllib.parse.unquote(
+            path[len("/preview/"):])
+        if rel == "__events":
+            return self._pv_events(qs, st)
+        if "\x00" in rel:
+            return self.send_json(
+                {"error": "bad path"}, status=400)
+        try:
+            p = safe_path(rel)
+        except ValueError:
+            return self.send_json(
+                {"error": "path escapes workspace"},
+                status=403)
+        if p.is_dir():
+            idx = p / "index.html"
+            if idx.is_file():
+                p = idx
+            else:
+                return self.send_json(
+                    {"error": "no index.html in " + rel},
+                    status=404)
+        if not p.is_file():
+            return self.send_json(
+                {"error": "no such file: " + rel},
+                status=404)
+        body = p.read_bytes()
+        ctype = _preview_content_type(p.name)
+        if ctype.startswith("text/html"):
+            try:
+                text = body.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+            if text is not None:
+                body = _preview_inject(
+                    text, st["gen"]).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if cookie_hdr:
+            self.send_header("Set-Cookie", cookie_hdr)
+        self.end_headers()
+        self.wfile.write(body)
+        return
+
+    def _pv_events(self, qs, st):
+        try:
+            since = int((qs.get("since") or ["0"])[0])
+        except ValueError:
+            return self.send_json(
+                {"error": "bad since"}, status=400)
+        deadline = time.time() + 25.0
+        while True:
+            with PREVIEW_LOCK:
+                gen = PREVIEW["gen"]
+                files = PREVIEW["lastFiles"]
+                css = PREVIEW["lastCssOnly"]
+                active = PREVIEW["active"]
+            if not active:
+                return self.send_json(
+                    {"error": "web preview is off"},
+                    status=404)
+            if gen != since or time.time() >= deadline:
+                break
+            time.sleep(0.2)
+        return self.send_json({
+            "gen": gen,
+            "files": files if gen != since else [],
+            "cssOnly": css if gen != since else False,
+            "timeout": gen == since})
 
     def _lsp_post(self, action):
         """D4: one place for the /api/lsp/* POST routes,
@@ -11416,6 +11819,16 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"files": files,
                                        "skipped": skipped,
                                        "workspace": str(WORKSPACE)})
+            if parsed.path == "/api/preview/status":
+                return self._pv_status()
+            if parsed.path in ("/preview", "/preview/") \
+                    or parsed.path.startswith("/preview/"):
+                # v3.59: the preview has its OWN gate
+                # (see the PREVIEW section); the pair
+                # gate above passes non-/api/ paths by
+                # design, so _pv_serve enforces the
+                # preview posture itself.
+                return self._pv_serve(parsed)
             if parsed.path.startswith("/api/"):
                 # A15/A18: unknown API routes answer the
                 # JSON error contract, not the static
@@ -11716,6 +12129,7 @@ class Handler(SimpleHTTPRequestHandler):
                         tmp.unlink()
                     except OSError:
                         pass
+                _preview_note_change(data["path"])
                 return self.send_json({"ok": True, "path": data["path"]})
             if parsed.path == "/api/dir":
                 data = self.read_json()
@@ -11759,6 +12173,8 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ValueError("already exists: " + data["to"])
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 src.rename(dst)
+                _preview_note_changes(
+                    [data["from"], data["to"]])
                 return self.send_json({"ok": True, "path": data["to"]})
             if parsed.path == "/api/backup/create":
                 data = self.read_json()
@@ -12146,6 +12562,7 @@ class Handler(SimpleHTTPRequestHandler):
                     shutil.rmtree(p)
                 else:
                     p.unlink()
+                _preview_note_change(data["path"])
                 return self.send_json({"ok": True, "path": data["path"]})
             if parsed.path == "/api/ssh/connect":
                 return self._ssh_connect()
@@ -12163,6 +12580,10 @@ class Handler(SimpleHTTPRequestHandler):
                     SSH_SESSION = None
                     SSH_PREV_WORKSPACE = None
                 WORKSPACE = p
+                # v3.59: a preview belongs to the
+                # workspace it was started in; switching
+                # stops it (its token dies with it).
+                _preview_stop()
                 _term_kill()
                 _repl_kill()
                 # D4: language servers belong to the old
@@ -13697,6 +14118,10 @@ class Handler(SimpleHTTPRequestHandler):
                     "cache_prompt": True,
                 }
                 return self.proxy("/infill", payload)
+            if parsed.path == "/api/preview/start":
+                return self._pv_start()
+            if parsed.path == "/api/preview/stop":
+                return self._pv_stop()
             return self.send_json({"error": "no such route"}, status=404)
         except Exception as e:
             try:
@@ -13769,6 +14194,10 @@ def main():
     # while it was off are marked missed at the first
     # tick, never run late (see the SCHED section).
     _sched_threading.Thread(target=_sched_loop,
+                            daemon=True).start()
+    # v3.59: the web-preview change poller (external
+    # edits; IDE saves bump the generation themselves).
+    _sched_threading.Thread(target=_preview_poll_loop,
                             daemon=True).start()
     import threading as _threading
     lan = HOST not in ("127.0.0.1", "localhost", "::1")
