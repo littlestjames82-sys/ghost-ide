@@ -2501,6 +2501,468 @@ try { window.__ghostReleaseWiz = {
 catch (e) {}
 /*@@RELEASEWIZ-END@@*/
 
+/*@@SHIPCHECK@@*/
+/* v3.50.0 Ship-readiness audit. The release
+   wizard's sibling: the wizard DOES the release
+   ceremony, this panel CHECKS everything first.
+   A graded checklist over the current project -
+   tests, README, license, secrets, version
+   agreement, git state, changelog, dependency
+   health - where every item is PASS, WARN, FAIL
+   or NOT CHECKED with the evidence that produced
+   the verdict. The block is pure: the glue hands
+   it facts fetched through the app's existing
+   endpoints and it hands back items; rendering
+   and fix actions are the glue's job.
+   Two hard rules, both pinned by the harness:
+   (1) NO blended score - the summary is counts
+   only ("6 pass · 1 warn · 1 fail · 1 not
+   checked"), never a percentage or a letter
+   grade; this product family does not blend.
+   (2) The secrets scan reports file + line +
+   KIND only - a finding never carries the
+   matched text, so neither the panel nor the
+   copied report can leak the very secret it
+   found. The scan reuses the G26 pre-commit
+   detector (REVIEW_RULES' secret subset, skip
+   patterns honoured); it does not grow a second
+   detector.
+   Everything reused, nothing re-implemented:
+   version detection + changelog conventions are
+   the wizard's (@@RELEASEWIZ@@), dependency
+   verdicts are the dep-health scan's
+   (@@DEPHEALTH@@), the tests verdict reads the
+   test runner's own recorded result
+   (ghostide.lastTests, written by noteTestRun).
+   The audit itself writes nothing; a fix happens
+   only when the user taps one. */
+const SC_README_NAMES = ["README.md", "README",
+  "readme.md", "Readme.md", "README.txt",
+  "README.rst"];
+/* A README at or under this many bytes is a stub,
+   not documentation - WARN, not PASS. */
+const SC_README_MIN_BYTES = 200;
+const SC_LICENSE_NAMES = ["LICENSE", "LICENSE.md",
+  "LICENSE.txt", "LICENSE-MIT", "LICENSE-APACHE",
+  "LICENCE", "LICENCE.md", "COPYING",
+  "COPYING.md"];
+/* Root files from the /api/files listing:
+   [{path, size}] for type=file entries with no
+   "/" in the path. */
+function scRootFiles(files) {
+  const out = {};
+  for (const f of files || []) {
+    if (!f || f.type !== "file") continue;
+    if ((f.path || "").indexOf("/") >= 0) continue;
+    out[f.path] = { path: f.path,
+                    size: f.size || 0 };
+  }
+  return out;
+}
+function scReadmeItem(root) {
+  for (const n of SC_README_NAMES) {
+    const f = (root || {})[n];
+    if (!f) continue;
+    if (f.size > SC_README_MIN_BYTES)
+      return { id: "readme", status: "pass",
+        evidence: n + " present at the project " +
+          "root (" + f.size + " bytes)",
+        fix: { kind: "none" } };
+    return { id: "readme", status: "warn",
+      evidence: n + " is present but only " +
+        f.size + " bytes - a stub, not yet " +
+        "documentation (the audit asks for " +
+        "more than " + SC_README_MIN_BYTES +
+        " bytes)",
+      fix: { kind: "file", path: n, line: 1 } };
+  }
+  return { id: "readme", status: "fail",
+    evidence: "no README at the project root " +
+      "(looked for " + SC_README_NAMES.join(", ") +
+      ") - add one that says what the project " +
+      "is and how to run it",
+    fix: { kind: "none" } };
+}
+function scLicenseItem(root) {
+  for (const n of SC_LICENSE_NAMES) {
+    if ((root || {})[n])
+      return { id: "license", status: "pass",
+        evidence: n + " present at the project root",
+        fix: { kind: "none" } };
+  }
+  return { id: "license", status: "fail",
+    evidence: "no license file at the project " +
+      "root (looked for " +
+      SC_LICENSE_NAMES.join(", ") +
+      ") - without one, nobody else has " +
+      "permission to use the code; pick a " +
+      "license and add it as LICENSE",
+    fix: { kind: "none" } };
+}
+/* The human KIND for a G26 secret rule, from its
+   own message - the label is all a finding ever
+   carries about what matched. */
+function scSecretKind(rule) {
+  const m = (rule && rule.msg) || "";
+  if (/AWS/.test(m)) return "AWS access key ID";
+  if (/GitHub/.test(m)) return "GitHub token";
+  if (/sk-/.test(m))
+    return "API secret key (sk- style)";
+  if (/private key/i.test(m)) return "Private key";
+  return "Hardcoded credential";
+}
+function scSecretRules() {
+  return (typeof REVIEW_RULES !== "undefined"
+      ? REVIEW_RULES : [])
+    .filter((r) => r.kind === "secret")
+    .map((r) => ({ re: r.re, skip: r.skip || null,
+                   kind: scSecretKind(r) }));
+}
+/* files: [{path, text}] -> findings
+   [{file, line, kind}]. NO matched text, NO
+   snippet: a finding is a pointer, not a copy. */
+function scScanSecrets(files) {
+  const rules = scSecretRules();
+  const findings = [];
+  const seen = new Set();
+  for (const f of files || []) {
+    const lines = String(
+      f.text == null ? "" : f.text).split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      for (const rule of rules) {
+        if (rule.skip && rule.skip.test(lines[i]))
+          continue;
+        if (!rule.re.test(lines[i])) continue;
+        const key = f.path + "|" + (i + 1) + "|" +
+          rule.kind;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        findings.push({ file: f.path,
+          line: i + 1, kind: rule.kind });
+      }
+    }
+  }
+  findings.sort((a, b) =>
+    a.file.localeCompare(b.file) ||
+    a.line - b.line);
+  return findings;
+}
+function scSecretsItem(findings, scanned, skipped) {
+  const list = findings || [];
+  if (list.length) {
+    const filesHit = new Set(
+      list.map((f) => f.file)).size;
+    return { id: "secrets", status: "fail",
+      evidence: list.length +
+        " credential-shaped match(es) in " +
+        filesHit + " file(s) - rotate anything " +
+        "real before shipping; locations below " +
+        "(kind only, the values are never shown)",
+      details: list.map((f) => f.file + ":" +
+        f.line + " - " + f.kind),
+      fix: { kind: "none" },
+      findings: list };
+  }
+  if (!scanned)
+    return { id: "secrets", status: "na",
+      evidence: "no scannable text files were " +
+        "read, so the tree was not checked",
+      fix: { kind: "none" } };
+  return { id: "secrets", status: "pass",
+    evidence: "no credential-shaped content " +
+      "found in " + scanned + " scanned file(s)" +
+      (skipped ? " (" + skipped +
+        " skipped: too large, binary, or in an " +
+        "excluded folder)" : ""),
+    fix: { kind: "none" } };
+}
+/* sources: rwDetectSources output. */
+function scVersionsItem(sources) {
+  const list = sources || [];
+  if (!list.length)
+    return { id: "versions", status: "na",
+      evidence: "no version source found at " +
+        "the project root (looked for " +
+        RW_SOURCE_FILES.join(", ") + ")",
+      fix: { kind: "none" } };
+  if (rwSourcesAgree(list))
+    return { id: "versions", status: "pass",
+      evidence: "all " + list.length +
+        " version source(s) agree on " +
+        list[0].version,
+      fix: { kind: "none" } };
+  return { id: "versions", status: "fail",
+    evidence: "version sources disagree - the " +
+      "release wizard can align them",
+    details: list.map((s) => s.path + " (" +
+      s.kind + ") - " + s.version),
+    fix: { kind: "wizard" } };
+}
+function scCurrentVersion(sources) {
+  return (sources && sources.length)
+    ? sources[0].version : "";
+}
+/* Does this changelog text carry an entry for
+   version? md: a ## heading whose semver token
+   equals the version (the wizard's own parsing).
+   json: an entries item with that version. */
+function scChangelogHas(text, kind, version) {
+  const want = rwParseSemver(version);
+  if (!want) return false;
+  if (kind === "json") {
+    const style = rwDetectJsonStyle(text || "");
+    if (!style) return null;
+    return style.entries.some((e) => {
+      const p = rwParseSemver(
+        (e && e.version) || "");
+      return p && p.str === want.str;
+    });
+  }
+  for (const line of
+      String(text || "").split("\n")) {
+    if (!/^##\s+/.test(line)) continue;
+    const m = line.match(
+      /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/);
+    if (!m) continue;
+    const p = rwParseSemver(m[0]);
+    if (p && p.str === want.str) return true;
+  }
+  return false;
+}
+function scChangelogItem(target, text, version) {
+  if (!version)
+    return { id: "changelog", status: "na",
+      evidence: "no current version to look " +
+        "for - the project declares no version " +
+        "source at its root",
+      fix: { kind: "none" } };
+  if (!target || !target.exists)
+    return { id: "changelog", status: "fail",
+      evidence: "no changelog found (looked " +
+        "for CHANGELOG.md, CHANGELOG.json, " +
+        "changelog.json, changelog.md) - the " +
+        "release wizard can start one",
+      fix: { kind: "wizard" } };
+  const has = scChangelogHas(text, target.kind,
+    version);
+  if (has === null)
+    return { id: "changelog", status: "warn",
+      evidence: target.path + " exists but is " +
+        "not in an entries shape the audit can " +
+        "read, so the entry for " + version +
+        " could not be confirmed",
+      fix: { kind: "file", path: target.path,
+             line: 1 } };
+  if (has)
+    return { id: "changelog", status: "pass",
+      evidence: target.path + " has an entry " +
+        "for " + version,
+      fix: { kind: "none" } };
+  return { id: "changelog", status: "fail",
+    evidence: target.path + " has no entry " +
+      "for the current version " + version +
+      " - the release wizard drafts one from " +
+      "the commits",
+    fix: { kind: "wizard" } };
+}
+/* rec: the test runner's own record
+   (ghostide.lastTests: {passed, failed, ms,
+   at}) or null. sessionStart: page-load time -
+   a record older than it is stale evidence.
+   discovered: test files found, 0 = none,
+   -1 = discovery itself unavailable. The
+   verdict is the RECORDED result's; the panel's
+   Run-now button goes through the real runner
+   (/api/tests/run + noteTestRun) and re-audits. */
+function scTestsItem(rec, sessionStart, discovered) {
+  if (discovered === 0)
+    return { id: "tests", status: "na",
+      evidence: "no tests were discovered in " +
+        "this project, so there is nothing to " +
+        "run",
+      fix: { kind: "none" } };
+  if (!rec)
+    return { id: "tests", status: "na",
+      evidence: discovered < 0
+        ? "test discovery was unavailable and " +
+          "no run is on record"
+        : "tests have not been run yet - run " +
+          "them to get a verdict",
+      fix: { kind: "tests-run" } };
+  const when = new Date(rec.at).toLocaleString();
+  if (rec.at >= sessionStart) {
+    if (rec.failed > 0)
+      return { id: "tests", status: "fail",
+        evidence: rec.failed + " failing, " +
+          rec.passed + " passed - run this " +
+          "session (" + when + ")",
+        fix: { kind: "tests-open" } };
+    if (rec.passed > 0)
+      return { id: "tests", status: "pass",
+        evidence: rec.passed + " passed, 0 " +
+          "failed - run this session (" + when +
+          ")",
+        fix: { kind: "none" } };
+    return { id: "tests", status: "warn",
+      evidence: "the run this session (" + when +
+        ") collected no tests at all",
+      fix: { kind: "tests-open" } };
+  }
+  return { id: "tests", status: "warn",
+    evidence: "not run this session - the " +
+      "last recorded run (" + when + ") was " +
+      rec.passed + " passed, " + rec.failed +
+      " failed; run them again for a current " +
+      "verdict",
+    fix: { kind: "tests-run" } };
+}
+function scGitTreeItem(status) {
+  if (!status || !status.repo)
+    return { id: "git-tree", status: "na",
+      evidence: "not a git repository",
+      fix: { kind: "none" } };
+  const branch = status.branch || "(detached)";
+  const conflicts = status.conflicts || [];
+  if (conflicts.length)
+    return { id: "git-tree", status: "fail",
+      evidence: "unresolved merge conflicts " +
+        "in " + conflicts.length + " file(s) " +
+        "on branch " + branch,
+      details: conflicts.slice(0, 12),
+      fix: { kind: "git" } };
+  const n = (status.changes || []).length;
+  if (n)
+    return { id: "git-tree", status: "warn",
+      evidence: n + " uncommitted change(s) " +
+        "on branch " + branch,
+      fix: { kind: "git" } };
+  return { id: "git-tree", status: "pass",
+    evidence: "clean working tree on branch " +
+      branch,
+    fix: { kind: "none" } };
+}
+function scUnpushedItem(status, remotes) {
+  if (!status || !status.repo)
+    return { id: "git-unpushed", status: "na",
+      evidence: "not a git repository",
+      fix: { kind: "none" } };
+  if (!remotes || !remotes.length)
+    return { id: "git-unpushed", status: "na",
+      evidence: "no remote configured, so " +
+        "unpushed commits cannot be judged",
+      fix: { kind: "none" } };
+  const ahead = status.ahead || 0;
+  if (ahead > 0)
+    return { id: "git-unpushed", status: "warn",
+      evidence: ahead + " commit(s) ahead of " +
+        "the tracked upstream - not pushed yet",
+      fix: { kind: "git" } };
+  return { id: "git-unpushed", status: "pass",
+    evidence: "no unpushed commits - 0 ahead " +
+      "of the tracked upstream, per git status",
+    fix: { kind: "none" } };
+}
+/* scan: depScanProject output (@@DEPHEALTH@@). */
+function scDepsItem(scan) {
+  if (!scan || !scan.manifests.length)
+    return { id: "deps", status: "na",
+      evidence: "no dependency manifests at " +
+        "the project root (looked for " +
+        DEP_MANIFESTS.join(", ") + ")",
+      fix: { kind: "none" } };
+  const c = scan.counts;
+  if (c.flagged > 0)
+    return { id: "deps", status: "fail",
+      evidence: c.flagged + " of " + c.total +
+        " dependencies flagged in the offline " +
+        "snapshot (dated " + scan.snapshotDate +
+        ") - open Dependency health for the " +
+        "notes",
+      fix: { kind: "deps" } };
+  if (c.conflicts > 0)
+    return { id: "deps", status: "warn",
+      evidence: c.conflicts + " conflicting " +
+        "dependency constraint(s) - open " +
+        "Dependency health for the detail",
+      fix: { kind: "deps" } };
+  return { id: "deps", status: "pass",
+    evidence: c.total + " dependencies " +
+      "checked against the offline snapshot " +
+      "(dated " + scan.snapshotDate + "); " +
+      "none flagged - an offline check only, " +
+      "not live data",
+    fix: { kind: "none" } };
+}
+const SC_LABELS = {
+  tests: "Tests", readme: "README",
+  license: "License", secrets: "Secrets scan",
+  versions: "Version agreement",
+  "git-tree": "Working tree",
+  "git-unpushed": "Unpushed commits",
+  changelog: "Changelog", deps: "Dependencies" };
+const SC_ORDER = ["tests", "readme", "license",
+  "secrets", "versions", "git-tree",
+  "git-unpushed", "changelog", "deps"];
+function scAssemble(parts) {
+  const byId = {};
+  for (const p of parts || []) byId[p.id] = p;
+  return SC_ORDER.filter((id) => byId[id])
+    .map((id) => ({ label: SC_LABELS[id],
+      ...byId[id] }));
+}
+function scCounts(items) {
+  const c = { pass: 0, warn: 0, fail: 0, na: 0 };
+  for (const it of items || [])
+    if (c[it.status] != null) c[it.status]++;
+  return c;
+}
+/* Counts only. Never a percentage, never a
+   letter grade - the family's rule. */
+function scSummaryLine(items) {
+  const c = scCounts(items);
+  return c.pass + " pass · " + c.warn +
+    " warn · " + c.fail + " fail · " + c.na +
+    " not checked";
+}
+const SC_STATUS_WORD = { pass: "PASS",
+  warn: "WARN", fail: "FAIL", na: "NOT CHECKED" };
+function scReportText(items, project, dateStr) {
+  const lines = [
+    "Ship check report",
+    "Project: " + (project || "this project"),
+    "Date: " + dateStr,
+    "Read-only audit: tests (last recorded " +
+      "run), README, license, secrets scan " +
+      "(locations and kinds only - secret " +
+      "values are never shown), version " +
+      "agreement, git state, changelog, and " +
+      "dependency health against the offline " +
+      "snapshot. Nothing was changed.",
+    ""];
+  for (const it of items || []) {
+    lines.push("[" + SC_STATUS_WORD[it.status] +
+      "] " + it.label + " - " + it.evidence);
+    for (const d of it.details || [])
+      lines.push("    " + d);
+  }
+  lines.push("", "Summary: " +
+    scSummaryLine(items));
+  return lines.join("\n");
+}
+try { window.__ghostShipCheck = {
+  SC_README_NAMES, SC_README_MIN_BYTES,
+  SC_LICENSE_NAMES, scRootFiles, scReadmeItem,
+  scLicenseItem, scSecretKind, scSecretRules,
+  scScanSecrets, scSecretsItem, scVersionsItem,
+  scCurrentVersion, scChangelogHas,
+  scChangelogItem, scTestsItem, scGitTreeItem,
+  scUnpushedItem, scDepsItem, SC_LABELS,
+  SC_ORDER, scAssemble, scCounts,
+  scSummaryLine, SC_STATUS_WORD,
+  scReportText }; }
+catch (e) {}
+/*@@SHIPCHECK-END@@*/
+
 /*@@JSRUN@@*/
 /* v3.36.0 On-device JavaScript run.
    JavaScript used to run only on the desktop (node);
@@ -12845,6 +13307,7 @@ const I18N = {
   toolSync: { en: "LAN sync", es: "Sincronización LAN" },
   toolDepHealth: { en: "Dependency health", es: "Salud de dependencias" },
   toolRelease: { en: "Release wizard", es: "Asistente de publicación" },
+  toolShipCheck: { en: "Ship check", es: "Comprobación de publicación" },
   toolUtils: { en: "Dev utilities", es: "Utilidades de desarrollo" },
   toolBackup: { en: "Encrypted backup", es: "Copia de seguridad cifrada" },
   toolApi: { en: "API client", es: "Cliente API" },
@@ -16462,6 +16925,7 @@ const COMMANDS = [
   { title: "LAN sync", run: () => $("toolSync").click() },
   { title: "Dependency health", run: () => $("toolDepHealth").click() },
   { title: "Release wizard", run: () => $("toolRelease").click() },
+  { title: "Ship check", run: () => $("toolShipCheck").click() },
   { title: "Dev utilities", run: () => $("toolUtils").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
   { title: "Context lab", run: () => $("toolContext").click() },
@@ -28525,6 +28989,279 @@ $("toolRelease").onclick = openReleaseWizard;
 $("releaseClose").onclick = () => {
   $("releasePanel").classList.add("hidden");
 };
+
+/* v3.50.0 Ship check glue. The @@SHIPCHECK@@
+   block decides; this glue only gathers facts
+   through the app's existing endpoints
+   (/api/files, /api/file, /api/git/status,
+   /api/git/remote, /api/tests/discover) and
+   renders the checklist into the shared panel
+   (the dep-health arrangement). The audit
+   writes NOTHING: the only actions are the fix
+   jumps on a row (open a file, open the wizard,
+   open Dependency health, open the git drawer)
+   and Run-tests-now, which goes through the
+   real test runner (/api/tests/run, recorded
+   by noteTestRun like any panel run) and then
+   re-audits. The secrets scan reads text files
+   through /api/file under honest caps - at
+   most SC_SCAN_MAX_FILES files of at most
+   SC_SCAN_MAX_BYTES bytes, binary extensions
+   and node_modules skipped - and the counts
+   ride the verdict, so a partial scan never
+   poses as a complete one. */
+const SC_SESSION_START = Date.now();
+const SC_SCAN_MAX_FILES = 400;
+const SC_SCAN_MAX_BYTES = 262144;
+const SC_SCAN_SKIP_EXTS = ["png", "jpg", "jpeg",
+  "gif", "webp", "ico", "bmp", "zip", "gz", "tgz",
+  "bz2", "xz", "7z", "pdf", "woff", "woff2",
+  "ttf", "otf", "so", "o", "a", "class", "jar",
+  "gguf", "bin", "exe", "dll", "dylib", "mp3",
+  "mp4", "mov", "wav", "sqlite", "db", "pyc"];
+let scLastItems = null;
+function scDiv(box, text, cls) {
+  const d = document.createElement("div");
+  if (cls) d.className = cls;
+  d.textContent = text;
+  box.appendChild(d);
+  return d;
+}
+function scTestsRecord() {
+  try {
+    return JSON.parse(
+      localStorage.getItem("ghostide.lastTests") ||
+      "null");
+  } catch (e) { return null; }
+}
+function scScannable(entries) {
+  const take = [], skipped = { n: 0 };
+  const sorted = (entries || [])
+    .filter((f) => f.type === "file")
+    .slice().sort((a, b) =>
+      a.path.localeCompare(b.path));
+  for (const f of sorted) {
+    const parts = f.path.split("/");
+    const ext = (f.path.split(".").pop() || "")
+      .toLowerCase();
+    if (parts.indexOf("node_modules") >= 0 ||
+        SC_SCAN_SKIP_EXTS.indexOf(ext) >= 0 ||
+        (f.size || 0) > SC_SCAN_MAX_BYTES ||
+        take.length >= SC_SCAN_MAX_FILES) {
+      skipped.n++;
+      continue;
+    }
+    take.push(f.path);
+  }
+  return { take, skipped: skipped.n };
+}
+async function scFetchTexts(paths) {
+  const out = [];
+  for (let i = 0; i < paths.length; i += 8) {
+    const batch = paths.slice(i, i + 8);
+    const got = await Promise.all(batch.map(
+      async (p) => {
+        try {
+          const r = await fetch("/api/file?path=" +
+            encodeURIComponent(p));
+          const d = await r.json();
+          if (d.error) return null;
+          return { path: p,
+                   text: d.content || "" };
+        } catch (e) { return null; }
+      }));
+    for (const g of got) if (g) out.push(g);
+  }
+  return out;
+}
+async function openShipCheck() {
+  hideTools();
+  $("todoTitle").textContent = "Ship check";
+  const box = $("todoResults");
+  box.textContent = "";
+  $("todoPanel").classList.remove("hidden");
+  scDiv(box, "Auditing this project - tests, " +
+    "README, license, secrets, versions, git, " +
+    "changelog, dependencies…", "dim");
+  try {
+    const lr = await fetch("/api/files");
+    const ld = await lr.json();
+    const entries = ld.files || [];
+    const allPaths = entries
+      .filter((f) => f.type === "file")
+      .map((f) => f.path);
+    const root = scRootFiles(entries);
+    const rootTexts = [];
+    const want = new Set([...RW_SOURCE_FILES,
+      ...DEP_MANIFESTS]);
+    for (const n of want)
+      if (root[n]) rootTexts.push(n);
+    const texts = await scFetchTexts(rootTexts);
+    const byPath = {};
+    for (const t of texts) byPath[t.path] = t.text;
+    const sources = rwDetectSources(
+      RW_SOURCE_FILES
+        .filter((n) => byPath[n] != null)
+        .map((n) => ({ path: n,
+                       text: byPath[n] })));
+    const version = scCurrentVersion(sources);
+    const clTarget = rwChangelogTarget(allPaths);
+    let clText = "";
+    if (clTarget.exists)
+      clText = (await scFetchTexts(
+        [clTarget.path]))[0]?.text || "";
+    const depFiles = DEP_MANIFESTS
+      .filter((n) => byPath[n] != null)
+      .map((n) => ({ file: n, text: byPath[n] }));
+    let depScan = null;
+    try {
+      depScan = depScanProject(depFiles,
+        await depLoadSnapshot());
+    } catch (e) { depScan = null; }
+    let status = { repo: false }, remotes = [];
+    try {
+      const sr = await fetch("/api/git/status");
+      status = await sr.json();
+      const rr = await fetch("/api/git/remote");
+      const rd = await rr.json();
+      remotes = rd.remotes || [];
+    } catch (e) { status = { repo: false }; }
+    let discovered = -1;
+    try {
+      const tr = await fetch(
+        "/api/tests/discover");
+      const td = await tr.json();
+      if (!td.error)
+        discovered = (td.files || []).length;
+    } catch (e) { discovered = -1; }
+    const scanSet = scScannable(entries);
+    const scanTexts = await scFetchTexts(
+      scanSet.take);
+    const textFiles = scanTexts.filter(
+      (t) => t.text.indexOf("\0") < 0);
+    const skippedCount = scanSet.skipped +
+      (scanTexts.length - textFiles.length);
+    const findings = scScanSecrets(textFiles);
+    const items = scAssemble([
+      scTestsItem(scTestsRecord(),
+        SC_SESSION_START, discovered),
+      scReadmeItem(root),
+      scLicenseItem(root),
+      scSecretsItem(findings, textFiles.length,
+        skippedCount),
+      scVersionsItem(sources),
+      scGitTreeItem(status),
+      scUnpushedItem(status, remotes),
+      scChangelogItem(clTarget, clText, version),
+      scDepsItem(depScan)]);
+    scLastItems = items;
+    scRenderCheck(box, items);
+  } catch (e) {
+    box.textContent = "";
+    scDiv(box, "The audit could not run: " +
+      e.message, "dim");
+  }
+}
+function scRenderCheck(box, items) {
+  box.textContent = "";
+  scDiv(box, "Ship check - " +
+    depProjectName());
+  scDiv(box, scSummaryLine(items), "rwRow");
+  syncRow(box, "📋 Copy report",
+    () => scCopyReport(items));
+  const marks = { pass: "✅", warn: "⚠️",
+    fail: "❌", na: "➖" };
+  for (const it of items) {
+    scDiv(box, marks[it.status] + " " +
+      it.label + " - " + it.evidence, "rwRow");
+    for (const d of it.details || [])
+      scDiv(box, "    " + d, "dim");
+    if (it.findings)
+      for (const f of it.findings) {
+        const row = document.createElement(
+          "div");
+        row.className = "findRow";
+        row.textContent = "→ " + f.file + ":" +
+          f.line + " (" + f.kind + ")";
+        row.onclick = async () => {
+          await openFile(f.file);
+          if (currentFile === f.file)
+            jumpToLine(f.line);
+        };
+        box.appendChild(row);
+      }
+    scFixRow(box, it);
+  }
+  scDiv(box, "The audit changed nothing. " +
+    "Fixes happen only where you tap one.",
+    "dim");
+}
+function scFixRow(box, it) {
+  const fix = it.fix || { kind: "none" };
+  const add = (label, fn) => {
+    const row = document.createElement("div");
+    row.className = "findRow";
+    row.textContent = "→ " + label;
+    row.onclick = fn;
+    box.appendChild(row);
+  };
+  if (fix.kind === "wizard")
+    add("Open the release wizard",
+      () => openReleaseWizard());
+  else if (fix.kind === "deps")
+    add("Open Dependency health",
+      () => openDepHealth());
+  else if (fix.kind === "git")
+    add("Open the git panel",
+      () => $("viewGit").click());
+  else if (fix.kind === "file")
+    add("Open " + fix.path, async () => {
+      await openFile(fix.path);
+      if (currentFile === fix.path && fix.line)
+        jumpToLine(fix.line);
+    });
+  else if (fix.kind === "tests-run")
+    add("Run tests now", () => scRunTestsNow());
+  else if (fix.kind === "tests-open")
+    add("Open the test runner", () => openTests());
+}
+async function scRunTestsNow() {
+  const box = $("todoResults");
+  scDiv(box, "Running the project's tests…",
+    "dim");
+  try {
+    const d = await postJson("/api/tests/run",
+      {});
+    if (d.error) {
+      scDiv(box, "The test run failed: " +
+        d.error, "dim");
+      return;
+    }
+    noteTestRun(d);
+    openShipCheck();
+  } catch (e) {
+    scDiv(box, "The test run failed: " +
+      e.message, "dim");
+  }
+}
+async function scCopyReport(items) {
+  const text = scReportText(items,
+    depProjectName(),
+    new Date().toISOString().slice(0, 10));
+  try {
+    await navigator.clipboard.writeText(text);
+    alert("Report copied.");
+  } catch (e) {
+    const box = $("todoResults");
+    box.textContent = "";
+    const pre = document.createElement("pre");
+    pre.textContent = text;
+    box.appendChild(pre);
+    syncRow(box, "← Back to the audit",
+      () => scRenderCheck(box, items));
+  }
+}
+$("toolShipCheck").onclick = openShipCheck;
 
 /* ---------------- Roadmap G17: encrypted backup ----------------
    Off by default - nothing happens until you create one.

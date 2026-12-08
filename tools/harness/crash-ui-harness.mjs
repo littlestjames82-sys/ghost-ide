@@ -45,9 +45,9 @@ const count = (s, sub) => s.split(sub).length - 1;
 ck("CRASH manifest: GhostApp is the registered " +
    "Application class",
    manifestXml.includes('android:name=".GhostApp"'));
-ck("CRASH manifest: 3.49.0 / versionCode 248",
-   manifestXml.includes('android:versionName="3.49.0"') &&
-   manifestXml.includes('android:versionCode="248"'));
+ck("CRASH manifest: 3.50.0 / versionCode 249",
+   manifestXml.includes('android:versionName="3.50.0"') &&
+   manifestXml.includes('android:versionCode="249"'));
 ck("CRASH manifest: permissions still exactly 8 " +
    "(crash catching needs none)",
    count(manifestXml, "<uses-permission") === 8);

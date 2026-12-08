@@ -258,6 +258,36 @@ we know about, stated plainly - most are trade-offs, not surprises.
   it ends at a local annotated tag and shows the
   push commands for the user to run.
 
+## Ship check (v3.50.0)
+- The audit is a checklist of counts (pass / warn /
+  fail / not checked), never a percentage or a
+  letter grade - the numbers it cannot back stay
+  "not checked" instead of being averaged away.
+- Tests: the verdict is the test runner's own
+  recorded result (ghostide.lastTests). A run from
+  an earlier session reads WARN ("not run this
+  session") even when it passed; the panel's
+  Run-tests-now goes through /api/tests/run for a
+  current verdict.
+- Secrets scan: reuses the G26 pre-commit rules
+  over text files read through /api/file, capped
+  at 400 files of 256 KB, binary extensions and
+  node_modules skipped - the skipped count rides
+  the verdict, so a capped scan never poses as
+  complete. Findings are file + line + kind only:
+  the matched text is never shown or copied.
+- Unpushed commits: judged from /api/git/status
+  (ahead count against the tracked upstream). No
+  remote configured reads NOT CHECKED, by design;
+  a branch with a remote but no upstream set
+  reports 0 ahead, which the evidence line words
+  as "per git status".
+- README asks for more than 200 bytes at the root
+  (LICENSE presence is name-only); the changelog
+  item reuses the wizard's conventions, so a
+  changelog shape neither tool can read reads
+  WARN, not a guessed verdict.
+
 ## Phone build
 - Phone UX (v3.30.0): the editor reacts to the soft
   keyboard through visualViewport - when the keyboard
