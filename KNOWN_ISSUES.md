@@ -139,6 +139,23 @@ we know about, stated plainly - most are trade-offs, not surprises.
   Paste in the right-click menu depends on WebView
   clipboard permission; when it is refused the menu
   item quietly does nothing and Ctrl+V still works.
+- Wide layouts (v3.44.0): at 1100px and up the file
+  tree, editor and chat form a tri-pane layout - each
+  side pane collapses (its width returns to the
+  editor), widths and collapse state are remembered
+  per orientation, the pane resizers work from the
+  keyboard as well as by drag, and chat can float as
+  an overlay instead of docking. Below 1100px the
+  layout is exactly what it was before this build.
+  Foldable hinges: the layout uses the CSS viewport
+  segments API when the browser reports two
+  horizontal segments (the tree/editor seam is then
+  pinned to the segment boundary). This WebView does
+  not report segments, so on current hardware the
+  panes simply flex across the fold - nothing detects
+  or dodges a hinge it cannot see. All of it is
+  proven by harness drives and CSS pins, not on a
+  physical tablet or foldable yet.
 - Updates (v3.29.0): the update banner downloads the new APK
   inside the app and verifies its size and SHA-256 against the
   update manifest before offering Install; a mismatch discards

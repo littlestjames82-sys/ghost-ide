@@ -1,14 +1,14 @@
 {
  "android": {
-  "version": "3.43.0",
-  "versionCode": 242
+  "version": "3.44.0",
+  "versionCode": 243
  },
  "desktop": {
   "manifest": "https://downloads.ghostdeveloperstudio.com/latest.json",
-  "version": "3.43.0"
+  "version": "3.44.0"
  },
- "latest": "3.43.0",
- "notes": "3.43.0: External keyboard + mouse / DeX pass (Wave 2). A new pure @@KBDMOUSE@@ block holds KEYMAP, the single table the shortcuts panel is now generated from (the old panel was a hardcoded HTML table that had drifted from the real map) and that the new global key dispatcher consumes directly: F5 run file, Shift+F5 run tests, Ctrl+Shift+F find in project, Ctrl+` terminal, Ctrl+B file tree, Ctrl+Shift+G git, Ctrl+J chat, Shift+Alt+F format, Ctrl+W close tab (never while typing in a field), Ctrl+Shift+T reopen closed tab, Ctrl+Tab / Ctrl+PageDown tab stepping, Ctrl+1-9 tab by index, F6 focus cycle (editor, chat, terminal). The split editor finally gets indentWithTab - Tab used to walk focus out of it; in the main editor Tab still indents and never escapes. Right-click arrives: tree rows open the existing per-file menu (which gains Duplicate), tabs and both editors get a shared context menu (close/others/all; cut/copy/paste/select-all plus the AI selection actions), with focus returned to the opener on close. Every :hover rule moved behind @media (hover: hover) and (pointer: fine) so touch no longer gets stuck hover highlights; :active feedback stays ungated. No wheel listener exists anywhere - scrolling is native in every pane, now pinned by the harness. The v3.30 soft-keyboard viewport assist gains a hardware-keyboard guard: once a real keyboard has been used, a viewport drop is treated as a DeX/split-screen resize, not the soft keyboard. No new server routes, no new permissions (still 8).",
+ "latest": "3.44.0",
+ "notes": "3.44.0: Foldable / tablet tri-pane layout (Wave 2). At 1100px and up the three panes that already shared the wide row - file tree, editor, chat - become a real workstation layout, driven by a new pure @@TRIPANE@@ block (window.__ghostTriPane): each side pane collapses and returns its exact width to the editor (collapse buttons in the pane heads, slim rails at the screen edges to bring a pane back, Ctrl+B / Ctrl+J collapse at wide widths instead of clicking the phone view-bar buttons they used to reach), widths and collapse state persist per orientation class (landscape and portrait remember their own), and chat can float as an overlay instead of docking (Settings -> Chat on wide screens; docked is the default). The G33 drag handles are now real separators everywhere they exist: focusable, role=separator with aria values, arrow keys resize (Shift for big steps, Home/End for the clamps), and drags in tri-pane persist into the per-orientation state while the 901-1099px row keeps the legacy ghostide-panes behaviour untouched. Foldable posture is honest: when the browser actually reports two horizontal viewport segments, a CSS env() rule pins the tree/editor seam to the segment boundary and the tree resizer steps aside; where segments are not reported (this WebView included) nothing is faked and the layout simply flexes. Below 1100px nothing changes - the phone drawer/sheet layout is pinned byte-for-byte by the new harness. No new server routes, no new permissions (still 8).",
  "url": "https://github.com/littlestjames82-sys/ghost-ide/releases",
- "version": "3.43.0"
+ "version": "3.44.0"
 }

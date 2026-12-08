@@ -30,7 +30,7 @@ ck("the picker exists with all six options",
    ["green", "violet", "blue", "amber", "rose", "teal"]
      .every((v) => html.includes('<option value="' + v + '">')));
 ck("settings persist and apply the accent",
-   src.includes('chatWidth: "360", accent: "green",') &&
+   src.includes('chatWidth: "360", chatDock: "dock", accent: "green",') &&
    src.includes("function applyAccent()") &&
    src.includes('setProperty("--ghost-accent", p.base)') &&
    src.includes('$("setAccent").onchange'));

@@ -162,7 +162,7 @@ const settings = Object.assign(
     customTokens: 1024, lineHeight: "1.45",
     ligatures: true, lineNumbers: true,
     activeLine: true, chatFs: "13",
-    chatWidth: "360", accent: "green", notifySound: "soft", autoScroll: true, density: false, chatFont: "default", bubbles: false, wrapChat: false,
+    chatWidth: "360", chatDock: "dock", accent: "green", notifySound: "soft", autoScroll: true, density: false, chatFont: "default", bubbles: false, wrapChat: false,
     roleLabels: true, sliceBudget: 6000,
     attachSelection: true, attachDiff: false,
     agentRepairRounds: 3, agentMaxSteps: 50,
@@ -22380,6 +22380,241 @@ $("toolVerify").onclick = async () => {
   loadFiles();
 };
 
+/*@@TRIPANE@@*/
+/* v3.44.0 foldable / tablet tri-pane layout.
+   The audit behind this build (style.css, measured):
+   breakpoints are max-width 900px (nine blocks: the
+   phone stack, the Files drawer + chat sheet regime,
+   the full-width guard), min-width 901px (split
+   minimums, G33 bigscreen widths, the card chrome),
+   max-height 500px (v3.30 compact chrome) and the
+   v3.43 fine-pointer hover gate. At 901px and up the
+   three panes ALREADY share one flex row - #files
+   210px, #editorWrap flex 1, #chat at the
+   --ghost-chat-w setting - with G33's pointer-only
+   drag handles (clamp 150-560, one global
+   localStorage pair) and bigscreen CSS widths. What
+   the row did not have: any way to collapse a side
+   pane short of zen (which hides both), keyboard
+   control or ARIA on the resizers, per-orientation
+   state, a floating alternative for chat, or any
+   foldable posture handling; and at 901-1099px the
+   row is cramped (the editor can be ~330px). Ctrl+B
+   and Ctrl+J were dead at wide widths - they click
+   the phone view-bar buttons, whose drawer/sheet
+   classes have no >=901px effect.
+
+   This block is the pure layer. TRIPANE_MIN_WIDTH
+   (1100) is where tri-pane engages; below it the
+   plan says "not tripane" and the glue leaves the
+   legacy behaviour - G33 handles, ghostide-panes,
+   bigscreen - exactly as it was, and below 901px
+   nothing in this build applies at all. The plan
+   states the collapse-returns-space rule as math
+   (a collapsed or floating pane occupies 0 of the
+   row), the separator key rule follows the ARIA
+   window-splitter pattern, and tpPosture reports
+   only what the UA actually exposes (viewport
+   segments media queries, devicePosture) - no
+   segments reported means no hinge claim, and the
+   layout simply flexes. */
+const TRIPANE_MIN_WIDTH = 1100;
+const TP_WIDE_MIN = 900;
+const TP_PANE_MIN = 150;
+const TP_PANE_MAX = 560;
+const TP_DEFAULT_FILES = 210;
+const TP_DEFAULT_CHAT = 360;
+const TP_CHROME_PX = 42;
+const TP_STORE_KEY = "ghostide-tripane";
+const TP_KEY_STEP = 10;
+const TP_KEY_STEP_BIG = 40;
+function tpModeFor(width) {
+  const w = Number(width) || 0;
+  return w >= TRIPANE_MIN_WIDTH ? "tripane"
+    : w > TP_WIDE_MIN ? "wide" : "phone";
+}
+function tpOrientationClass(w, h) {
+  return (Number(w) || 0) >= (Number(h) || 0)
+    ? "land" : "port";
+}
+function tpDockMode(v) {
+  return v === "overlay" ? "overlay" : "dock";
+}
+function tpClampWidth(w) {
+  const n = Math.round(Number(w));
+  if (!isFinite(n)) return null;
+  return Math.max(TP_PANE_MIN,
+    Math.min(TP_PANE_MAX, n));
+}
+function tpNormPane(raw) {
+  const p = { files: null, chat: null,
+    treeOff: false, chatOff: false };
+  if (!raw || typeof raw !== "object") return p;
+  if (raw.files != null)
+    p.files = tpClampWidth(raw.files);
+  if (raw.chat != null)
+    p.chat = tpClampWidth(raw.chat);
+  p.treeOff = raw.treeOff === true;
+  p.chatOff = raw.chatOff === true;
+  return p;
+}
+function tpNormalizeState(raw) {
+  let o = raw;
+  if (typeof raw === "string") {
+    try { o = JSON.parse(raw); } catch (e) { o = null; }
+  }
+  if (!o || typeof o !== "object") o = {};
+  return { land: tpNormPane(o.land),
+    port: tpNormPane(o.port) };
+}
+function tpEffWidth(which, pane) {
+  const v = pane ? pane[which] : null;
+  if (v != null) return v;
+  return which === "files" ? TP_DEFAULT_FILES
+    : TP_DEFAULT_CHAT;
+}
+/* One viewport in, one plan out. filesW / chatW are
+   the widths the glue applies inline; null means
+   "not customised for this orientation class -
+   leave the stylesheet (or bigscreen) width alone".
+   editorW is the arithmetic remainder: the panes
+   that occupy the row are subtracted, collapsed and
+   floating panes occupy nothing. hingeH (two
+   horizontal viewport segments reported) hands the
+   tree's width to the CSS segment rule instead -
+   filesW null and the glue clears the inline width
+   so the env() rule governs. */
+function tpPlan(state, oclass, width, height, dock,
+    hingeH) {
+  const mode = tpModeFor(width);
+  if (mode !== "tripane")
+    return { mode, tripane: false, oclass };
+  const pane = state[oclass] || tpNormPane(null);
+  const overlay = tpDockMode(dock) === "overlay";
+  const filesOcc = pane.treeOff || hingeH ? 0
+    : tpEffWidth("files", pane);
+  const chatOcc = pane.chatOff || overlay ? 0
+    : tpEffWidth("chat", pane);
+  return {
+    mode, tripane: true, oclass,
+    treeOff: pane.treeOff, chatOff: pane.chatOff,
+    dock: overlay ? "overlay" : "dock",
+    hingeH: !!hingeH,
+    filesW: hingeH ? null : pane.files,
+    chatW: overlay ? null : pane.chat,
+    editorW: Math.max(0, (Number(width) || 0)
+      - filesOcc - chatOcc - TP_CHROME_PX),
+    ariaFiles: tpEffWidth("files", pane),
+    ariaChat: tpEffWidth("chat", pane),
+  };
+}
+/* Separator keys: Left / Right move the separator -
+   for the tree's separator (the pane is on its
+   left) Right widens; for chat's separator (the
+   pane is on its right) Left widens. Home / End
+   jump to the clamps. Shift multiplies the step.
+   Any other key is not a resize and returns null. */
+function tpResizeKey(which, key, shiftKey, cur) {
+  const step = shiftKey ? TP_KEY_STEP_BIG
+    : TP_KEY_STEP;
+  let w = null;
+  if (key === "Home") w = TP_PANE_MIN;
+  else if (key === "End") w = TP_PANE_MAX;
+  else if (key === "ArrowRight")
+    w = cur + (which === "files" ? step : -step);
+  else if (key === "ArrowLeft")
+    w = cur + (which === "files" ? -step : step);
+  if (w == null) return null;
+  return tpClampWidth(w);
+}
+/* Foldable posture, honestly: env.mq(query) answers
+   a media query (null when the UA cannot evaluate
+   it at all) and env.posture is
+   navigator.devicePosture.type when the API exists.
+   Two reported segments is a fact; anything else is
+   source "none" and the layout just flexes - this
+   function never invents hinge geometry. */
+function tpPosture(env) {
+  const out = { available: false, segH: 0, segV: 0,
+    folded: false, source: "none" };
+  if (!env) return out;
+  let mh = null, mv = null;
+  try {
+    mh = env.mq("(horizontal-viewport-segments: 2)");
+  } catch (e) {}
+  try {
+    mv = env.mq("(vertical-viewport-segments: 2)");
+  } catch (e) {}
+  if (mh === true) out.segH = 2;
+  if (mv === true) out.segV = 2;
+  if (out.segH || out.segV) {
+    out.available = true; out.source = "segments";
+  }
+  if (env.posture === "folded" ||
+      env.posture === "flat") {
+    out.folded = env.posture === "folded";
+    if (!out.available) {
+      out.available = true; out.source = "posture";
+    }
+  }
+  return out;
+}
+/* The controller: owns the per-orientation-class
+   state (localStorage via env) and turns viewport
+   facts into plans. All DOM writes happen in the
+   glue from the plan, so the whole decision surface
+   drives cleanly from tests. */
+function createTriPane(env) {
+  let state = tpNormalizeState(env.read());
+  let lastMode = "phone", lastClass = "land";
+  function save() {
+    try { env.write(JSON.stringify(state)); }
+    catch (e) {}
+  }
+  function plan(width, height) {
+    lastClass = tpOrientationClass(width, height);
+    const post = tpPosture(env.postureEnv());
+    const p = tpPlan(state, lastClass, width, height,
+      env.dock(), post.segH === 2);
+    p.posture = post;
+    lastMode = p.mode;
+    return p;
+  }
+  function pane() { return state[lastClass]; }
+  function togglePane(which) {
+    const p = pane();
+    if (which === "files") p.treeOff = !p.treeOff;
+    else if (which === "chat") p.chatOff = !p.chatOff;
+    else return null;
+    save();
+    return p;
+  }
+  function resizeTo(which, w) {
+    const c = tpClampWidth(w);
+    if (c == null) return null;
+    pane()[which] = c;
+    save();
+    return c;
+  }
+  function keyResize(which, key, shiftKey) {
+    const cur = tpEffWidth(which, pane());
+    const w = tpResizeKey(which, key, shiftKey, cur);
+    if (w == null) return null;
+    return resizeTo(which, w);
+  }
+  return { plan, togglePane, resizeTo, keyResize,
+    mode: () => lastMode, oclass: () => lastClass,
+    state: () => state };
+}
+try { window.__ghostTriPane = {
+  TRIPANE_MIN_WIDTH, TP_PANE_MIN, TP_PANE_MAX,
+  TP_DEFAULT_FILES, TP_DEFAULT_CHAT, TP_STORE_KEY,
+  tpModeFor, tpOrientationClass, tpDockMode,
+  tpClampWidth, tpNormalizeState, tpEffWidth,
+  tpPlan, tpResizeKey, tpPosture, createTriPane }; }
+catch (e) {}
+/*@@TRIPANE-END@@*/
+
 /* ---------------- Roadmap G33: big-screen mode -------- */
 function applyBigScreen(on) {
   document.body.classList.toggle("bigscreen", on);
@@ -22409,16 +22644,12 @@ function paneDrag(handle, target, side) {
         : startW - (ev.clientX - startX);
       w = Math.max(150, Math.min(560, w));
       target.style.width = w + "px";
+      tpDragMoved(side, w);
     };
     const up = () => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
-      try {
-        localStorage.setItem("ghostide-panes", JSON.stringify({
-          files: $("files").style.width || "",
-          chat: $("chat").style.width || "",
-        }));
-      } catch (err) {}
+      tpDragEnded(side);
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", up);
@@ -22450,6 +22681,166 @@ window.addEventListener("resize", () => {
     $("chat").style.width = "";
   }
 });
+
+/* ---------------- v3.44.0 TRIPANE glue -------------
+   The controller (@@TRIPANE@@) decides; this glue is
+   the only place that writes the DOM from a plan.
+   Entering tri-pane clears the inline pane widths
+   first, so a legacy G33 drag width never leaks into
+   the new mode; leaving it for the 901-1099 row
+   re-applies the legacy ghostide-panes widths, and
+   leaving for phone widths leaves the G33 resize
+   handler's clearing in charge. */
+let tpCtrl = null;
+function tpLegacyWidths() {
+  try {
+    const p = JSON.parse(
+      localStorage.getItem("ghostide-panes") || "{}");
+    if (window.innerWidth > 900) {
+      if (p.files) $("files").style.width = p.files;
+      if (p.chat) $("chat").style.width = p.chat;
+    }
+  } catch (e) {}
+}
+function tpApplyPlan(p) {
+  const b = document.body;
+  if (!p.tripane) {
+    if (b.classList.contains("tripane")) {
+      b.classList.remove("tripane", "tree-off",
+        "chat-off", "chat-overlay", "tp-hinge-h");
+      $("files").style.width = "";
+      $("chat").style.width = "";
+      if (p.mode === "wide") tpLegacyWidths();
+    }
+    return;
+  }
+  const entering = !b.classList.contains("tripane");
+  if (entering) {
+    $("files").style.width = "";
+    $("chat").style.width = "";
+  }
+  b.classList.add("tripane");
+  b.classList.toggle("tree-off", p.treeOff);
+  b.classList.toggle("chat-off", p.chatOff);
+  b.classList.toggle("chat-overlay",
+    p.dock === "overlay");
+  b.classList.toggle("tp-hinge-h", !!p.hingeH);
+  if (p.hingeH) $("files").style.width = "";
+  else if (p.filesW != null)
+    $("files").style.width = p.filesW + "px";
+  if (p.dock === "overlay")
+    $("chat").style.width = "";
+  else if (p.chatW != null)
+    $("chat").style.width = p.chatW + "px";
+  $("dragFiles").setAttribute("aria-valuenow",
+    String(p.ariaFiles));
+  $("dragChat").setAttribute("aria-valuenow",
+    String(p.ariaChat));
+}
+function tpRefresh() {
+  if (!tpCtrl) return;
+  tpApplyPlan(tpCtrl.plan(window.innerWidth,
+    window.innerHeight));
+}
+function tpDragMoved(side, w) {
+  const h = side === "left" ? $("dragFiles")
+    : $("dragChat");
+  if (h) h.setAttribute("aria-valuenow",
+    String(Math.round(w)));
+}
+function tpDragEnded(side) {
+  if (tpCtrl && tpCtrl.mode() === "tripane") {
+    const el = side === "left" ? $("files")
+      : $("chat");
+    tpCtrl.resizeTo(side === "left" ? "files"
+      : "chat", parseFloat(el.style.width));
+    tpRefresh();
+    return;
+  }
+  try {
+    localStorage.setItem("ghostide-panes",
+      JSON.stringify({
+        files: $("files").style.width || "",
+        chat: $("chat").style.width || "",
+      }));
+  } catch (err) {}
+}
+try {
+  tpCtrl = createTriPane({
+    read() {
+      try { return localStorage.getItem(TP_STORE_KEY); }
+      catch (e) { return null; }
+    },
+    write(s) {
+      try { localStorage.setItem(TP_STORE_KEY, s); }
+      catch (e) {}
+    },
+    dock() { return tpDockMode(settings.chatDock); },
+    postureEnv() {
+      return {
+        mq(q) {
+          try { return window.matchMedia(q).matches; }
+          catch (e) { return null; }
+        },
+        posture: (typeof navigator !== "undefined" &&
+          navigator.devicePosture)
+          ? navigator.devicePosture.type : undefined,
+      };
+    },
+  });
+} catch (e) { tpCtrl = null; }
+if (tpCtrl) {
+  const tpToggle = (which) => () => {
+    tpCtrl.togglePane(which); tpRefresh();
+  };
+  $("treeCollapseBtn").onclick = tpToggle("files");
+  $("treeRail").onclick = tpToggle("files");
+  $("chatCollapseBtn").onclick = tpToggle("chat");
+  $("chatRail").onclick = tpToggle("chat");
+  for (const [id, which] of [["dragFiles", "files"],
+      ["dragChat", "chat"]]) {
+    $(id).addEventListener("keydown", (e) => {
+      if (tpCtrl.mode() === "tripane") {
+        const w = tpCtrl.keyResize(which, e.key,
+          e.shiftKey);
+        if (w != null) {
+          e.preventDefault(); tpRefresh();
+        }
+        return;
+      }
+      /* The 901-1099 row: the same separator keys
+         drive the legacy G33 widths, so the handles
+         are keyboard-usable wherever they exist. */
+      if (window.innerWidth <= 900) return;
+      const el = which === "files" ? $("files")
+        : $("chat");
+      const cur = Math.round(
+        el.getBoundingClientRect().width);
+      const w = tpResizeKey(which, e.key, e.shiftKey,
+        cur);
+      if (w == null) return;
+      e.preventDefault();
+      el.style.width = w + "px";
+      $(id).setAttribute("aria-valuenow", String(w));
+      tpDragEnded(which === "files" ? "left"
+        : "right");
+    });
+  }
+  $("setChatDock").value =
+    tpDockMode(settings.chatDock);
+  $("setChatDock").onchange = (e) => {
+    settings.chatDock = e.target.value;
+    saveSettings();
+    tpRefresh();
+  };
+  window.addEventListener("resize", tpRefresh);
+  if (typeof navigator !== "undefined" &&
+      navigator.devicePosture &&
+      navigator.devicePosture.addEventListener)
+    navigator.devicePosture.addEventListener(
+      "change", tpRefresh);
+  tpRefresh();
+}
 
 /* v3.30.0 UX pass wiring: the soft keyboard does not
    reliably resize the window in the phone WebView (it
@@ -22563,9 +22954,22 @@ const KBD_ACTIONS = {
       openTermPane("shell");
     else $("termClose").click();
   },
-  filesToggle() { $("viewFiles").click(); },
+  filesToggle() {
+    /* v3.44: at tri-pane widths Ctrl+B collapses /
+       restores the docked tree; below them it keeps
+       the phone view-bar meaning it always had. */
+    if (tpCtrl && tpCtrl.mode() === "tripane") {
+      tpCtrl.togglePane("files"); tpRefresh(); return;
+    }
+    $("viewFiles").click();
+  },
   gitToggle() { $("viewGit").click(); },
-  chatToggle() { $("viewChat").click(); },
+  chatToggle() {
+    if (tpCtrl && tpCtrl.mode() === "tripane") {
+      tpCtrl.togglePane("chat"); tpRefresh(); return;
+    }
+    $("viewChat").click();
+  },
   formatDoc() { formatCurrentFile(); },
   closeTab() { if (currentFile) closeTab(currentFile); },
   reopenTab() {
