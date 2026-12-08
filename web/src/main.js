@@ -416,6 +416,127 @@ try { window.__ghostMegaFile = { MEGA_FILE_THRESHOLD,
 catch (e) {}
 /*@@MEGAFILE-END@@*/
 
+/*@@SYNCSAFE@@*/
+/* v3.32.0 Conflict-safe LAN sync.
+   LAN sync used to be whole-workspace overwrite by
+   filename (KNOWN_ISSUES, pre-3.32). Now every sync
+   first computes a per-file PLAN from SHA-256 hashes
+   on both sides, reusing the pair mode (G16) idea -
+   a recorded base hash per file distinguishes "one
+   side changed" from "both sides changed":
+     - only on the source            -> copy
+     - on both, hashes equal          -> skip
+     - on both, hashes differ:
+         dest still at base           -> copy (only the
+                                         source changed)
+         source still at base, or no
+         base, or both moved          -> CONFLICT
+   A conflict is never auto-resolved: the user picks
+   per file - mine (the initiator's version wins on
+   both sides), theirs (the peer's version wins on
+   both sides), or both (mine takes the path on both
+   sides, theirs is preserved beside it as
+   <path>.conflict-<yyyymmdd>, the pair-mode naming
+   family). Any ambiguity (missing/unreadable hash)
+   resolves to CONFLICT, never to overwrite. The
+   agreed hashes after a sync are the next base,
+   stored by the INITIATING client (localStorage,
+   keyed by peer + both workspace paths) - never as
+   a workspace file, so the manifest itself can
+   never be synced or conflict. This block is pure
+   (maps in, plan out) so the UI harness can extract
+   and drive it; the native Android sync implements
+   the same algorithm against SharedPreferences. */
+function syncHashMap(files) {
+  const map = {};
+  if (!Array.isArray(files)) return map;
+  for (const f of files) {
+    if (f && typeof f.path === "string" && f.path)
+      map[f.path] = typeof f.sha256 === "string"
+        ? f.sha256 : "";
+  }
+  return map;
+}
+function syncPlan(sourceMap, destMap, baseMap) {
+  const copy = [], skip = [], conflict = [], destOnly = [];
+  const base = baseMap || {};
+  for (const path of Object.keys(sourceMap || {})) {
+    const s = sourceMap[path];
+    if (!(path in (destMap || {}))) { copy.push(path); continue; }
+    const d = destMap[path];
+    if (!s || !d) { conflict.push(path); continue; }
+    if (s === d) { skip.push(path); continue; }
+    const b = base[path];
+    if (b && d === b && s !== b) copy.push(path);
+    else conflict.push(path);
+  }
+  for (const path of Object.keys(destMap || {}))
+    if (!(path in (sourceMap || {}))) destOnly.push(path);
+  copy.sort(); skip.sort(); conflict.sort(); destOnly.sort();
+  return { copy, skip, conflict, destOnly };
+}
+function syncPlanFor(direction, localMap, remoteMap, baseMap) {
+  // "push": local is the source, remote the
+  // destination. "pull": the other way round.
+  return direction === "pull"
+    ? syncPlan(remoteMap, localMap, baseMap)
+    : syncPlan(localMap, remoteMap, baseMap);
+}
+function syncConflictName(path, dateStr) {
+  return path + ".conflict-" + dateStr;
+}
+function syncResolve(plan, resolutions) {
+  const acts = [];
+  for (const path of plan.copy)
+    acts.push({ path, action: "copy" });
+  for (const path of plan.conflict) {
+    const r = (resolutions || {})[path];
+    acts.push({ path,
+      action: (r === "mine" || r === "theirs" || r === "both")
+        ? r : "hold" });
+  }
+  return acts;
+}
+function syncAllResolved(acts) {
+  return acts.every((a) => a.action !== "hold");
+}
+function syncNextBase(sourceMap, destMap, plan, acts,
+                      conflictDate) {
+  const next = {};
+  const byPath = {};
+  for (const a of acts) byPath[a.path] = a.action;
+  for (const path of plan.skip)
+    if (sourceMap[path]) next[path] = sourceMap[path];
+  for (const a of acts) {
+    if (a.action === "copy" || a.action === "mine"
+        || a.action === "both")
+      next[a.path] = sourceMap[a.path];
+    else if (a.action === "theirs")
+      next[a.path] = destMap[a.path];
+    // "hold": no base entry - the file stays in
+    // conflict territory until it is truly resolved.
+    if (a.action === "both" && conflictDate)
+      next[syncConflictName(a.path, conflictDate)]
+        = destMap[a.path];
+  }
+  return next;
+}
+function syncBaseKey(peer, localWs, remoteWs) {
+  return "ghostide-sync-base:" + peer + "|" +
+    (localWs || "") + "|" + (remoteWs || "");
+}
+function syncPlanSummary(plan) {
+  return { copy: plan.copy.length, skip: plan.skip.length,
+    conflict: plan.conflict.length,
+    destOnly: plan.destOnly.length };
+}
+try { window.__ghostSyncSafe = { syncHashMap, syncPlan,
+  syncPlanFor, syncConflictName, syncResolve,
+  syncAllResolved, syncNextBase, syncBaseKey,
+  syncPlanSummary }; }
+catch (e) {}
+/*@@SYNCSAFE-END@@*/
+
 /* Large-mode indicator + current-doc helpers. These
    live OUTSIDE the pure block above because they touch
    the DOM and the live view. updateLargeChip() is
@@ -9634,6 +9755,7 @@ const I18N = {
   toolFix: { en: "Fix my tests (AI)", es: "Reparar mis pruebas (IA)" },
   toolTemplates: { en: "New project from template", es: "Nuevo proyecto desde plantilla" },
   toolPair: { en: "Pair mode", es: "Modo en pareja" },
+  toolSync: { en: "LAN sync", es: "Sincronización LAN" },
   toolBackup: { en: "Encrypted backup", es: "Copia de seguridad cifrada" },
   toolApi: { en: "API client", es: "Cliente API" },
   toolDocs: { en: "Export docs site", es: "Exportar sitio de documentación" },
@@ -13035,6 +13157,7 @@ const COMMANDS = [
   { title: "Fix my tests (AI)", run: () => $("toolFix").click() },
   { title: "New project from template", run: () => $("toolTemplates").click() },
   { title: "Pair mode", run: () => $("toolPair").click() },
+  { title: "LAN sync", run: () => $("toolSync").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
   { title: "Context lab", run: () => $("toolContext").click() },
   { title: "Reference docs", run: () => $("toolRefdocs").click() },
@@ -22341,6 +22464,303 @@ async function openPair() {
   renderSupPairSection(box);
 }
 $("toolPair").onclick = openPair;
+
+/* ---------------- v3.32: conflict-safe LAN sync UI ----
+   The panel half of the SYNCSAFE block: it talks to
+   this device's own server for the local side and to
+   the peer (the PC's GhostIDE in LAN mode) through
+   the /api/http proxy, per file - never the old
+   whole-workspace bundle overwrite. "Mine" is always
+   THIS device, "theirs" the peer, whichever direction
+   the sync runs. */
+let syncPeer = "";
+try {
+  syncPeer = localStorage.getItem("ghostide-sync-peer") || "";
+} catch (e) {}
+let syncSession = null; // {direction, plan, resolutions,
+                        //  localMap, remoteMap, localWs,
+                        //  remoteWs, baseKey}
+
+function syncPeerBase() {
+  let a = (syncPeer || "").trim();
+  if (!a) return "";
+  if (!/^https?:\/\//i.test(a)) a = "http://" + a;
+  if (!/:\d+($|\/)/.test(a)) a = a.replace(/\/?$/, ":5173");
+  return a.replace(/\/$/, "");
+}
+async function syncProxyJson(method, url, bodyObj) {
+  const r = await fetch("/api/http", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ method, url,
+      headers: { "Content-Type": "application/json" },
+      body: bodyObj ? JSON.stringify(bodyObj) : undefined }),
+  });
+  const d = await r.json();
+  if (d.error) throw new Error(d.error);
+  if (d.status >= 400)
+    throw new Error("peer answered " + d.status);
+  return JSON.parse(d.body || "{}");
+}
+async function syncLocalHashes() {
+  const r = await fetch("/api/sync/hashes");
+  const d = await r.json();
+  if (d.error) throw new Error(d.error);
+  return d;
+}
+function syncRow(box, text, onclick) {
+  const row = document.createElement("div");
+  row.className = "findRow";
+  row.textContent = text;
+  if (onclick) row.onclick = onclick;
+  box.appendChild(row);
+  return row;
+}
+function openSync() {
+  hideTools();
+  $("todoTitle").textContent = "LAN sync (conflict-safe)";
+  const box = $("todoResults");
+  box.textContent = "";
+  $("todoPanel").classList.remove("hidden");
+  const head = document.createElement("div");
+  head.className = "dim";
+  head.textContent = "Sync this workspace with a PC "
+    + "running GhostIDE in LAN mode, on the same WiFi. "
+    + "Nothing is overwritten blindly: you see the plan "
+    + "first, and any file that changed on BOTH sides "
+    + "since the last sync waits for your choice.";
+  box.appendChild(head);
+  syncRow(box, "✎ PC address: " + (syncPeer || "(not set)"),
+    () => {
+      const v = prompt("PC address, e.g. 192.168.1.20:",
+        syncPeer);
+      if (v && v.trim()) {
+        syncPeer = v.trim();
+        try {
+          localStorage.setItem("ghostide-sync-peer",
+            syncPeer);
+        } catch (e) {}
+        openSync();
+      }
+    });
+  syncRow(box, "⬇ Plan a pull (PC → this device)",
+    () => syncMakePlan("pull"));
+  syncRow(box, "⬆ Plan a push (this device → PC)",
+    () => syncMakePlan("push"));
+  if (syncSession) syncRenderPlan(box);
+}
+async function syncMakePlan(direction) {
+  const base = syncPeerBase();
+  if (!base) { alert("Set the PC address first."); return; }
+  const box = $("todoResults");
+  syncRow(box, "Computing the plan…");
+  try {
+    const local = await syncLocalHashes();
+    const remote = await syncProxyJson("GET",
+      base + "/api/sync/hashes");
+    const localMap = syncHashMap(local.files);
+    const remoteMap = syncHashMap(remote.files);
+    const baseKey = syncBaseKey(base, local.workspace,
+      remote.workspace);
+    let baseMap = {};
+    try {
+      baseMap = JSON.parse(
+        localStorage.getItem(baseKey) || "{}");
+    } catch (e) { baseMap = {}; }
+    syncSession = { direction,
+      plan: syncPlanFor(direction, localMap, remoteMap,
+        baseMap),
+      resolutions: {}, localMap, remoteMap,
+      localWs: local.workspace, remoteWs: remote.workspace,
+      baseKey };
+    openSync();
+  } catch (e) {
+    alert("Could not plan the sync: " + e.message
+      + " - is the PC's GhostIDE running in LAN mode on "
+      + "the same WiFi?");
+  }
+}
+function syncRenderPlan(box) {
+  const s = syncSession;
+  const sum = syncPlanSummary(s.plan);
+  const dir = s.direction === "pull"
+    ? "PC → this device" : "this device → PC";
+  const head = document.createElement("div");
+  head.className = "dim";
+  head.textContent = "Plan (" + dir + "): " + sum.copy
+    + " to copy, " + sum.skip + " unchanged, "
+    + sum.conflict + " conflict(s), " + sum.destOnly
+    + " only on the receiving side (left alone).";
+  box.appendChild(head);
+  for (const path of s.plan.conflict) {
+    const r = s.resolutions[path];
+    syncRow(box, "⚠ " + path + " - tap to choose: "
+      + (r === "mine" ? "keep mine"
+        : r === "theirs" ? "keep theirs"
+        : r === "both" ? "keep both"
+        : "UNDECIDED"),
+      () => {
+        const order = [undefined, "mine", "theirs",
+          "both"];
+        const i = order.indexOf(s.resolutions[path]);
+        const next = order[(i + 1) % order.length];
+        if (next) s.resolutions[path] = next;
+        else delete s.resolutions[path];
+        openSync();
+      });
+  }
+  syncRow(box, "▶ Execute the sync", () => syncExecute());
+}
+async function syncFetchRemoteFile(path) {
+  const d = await syncProxyJson("GET",
+    syncPeerBase() + "/api/file?path="
+    + encodeURIComponent(path));
+  if (d.error) throw new Error(d.error);
+  return d.content;
+}
+async function syncFetchLocalFile(path) {
+  const r = await fetch("/api/file?path="
+    + encodeURIComponent(path));
+  const d = await r.json();
+  if (d.error) throw new Error(d.error);
+  return d.content;
+}
+async function syncWriteLocal(path, content) {
+  const d = await postJson("/api/file", { path, content });
+  if (d.error) throw new Error(d.error);
+}
+async function syncExecute() {
+  const s = syncSession;
+  if (!s) return;
+  const acts = syncResolve(s.plan, s.resolutions);
+  if (!syncAllResolved(acts)) {
+    alert("Every conflict needs a choice first - tap "
+      + "each ⚠ file to pick mine / theirs / both.");
+    return;
+  }
+  const push = s.direction === "push";
+  const srcMap = push ? s.localMap : s.remoteMap;
+  const dstMap = push ? s.remoteMap : s.localMap;
+  const date = new Date().toISOString().slice(0, 10)
+    .replace(/-/g, "");
+  let applied = 0, guarded = 0, failed = 0;
+  const toDest = [];   // {path, content, guard}
+  const toSource = []; // {path, content}
+  try {
+    for (const a of acts) {
+      if (a.action === "copy" || a.action === "mine"
+          || a.action === "both") {
+        const content = push
+          ? await syncFetchLocalFile(a.path)
+          : await syncFetchRemoteFile(a.path);
+        toDest.push({ path: a.path, content,
+          guard: dstMap[a.path] || "" });
+        if (a.action === "both") {
+          const theirs = push
+            ? await syncFetchRemoteFile(a.path)
+            : await syncFetchLocalFile(a.path);
+          toDest.push({
+            path: syncConflictName(a.path, date),
+            content: theirs, guard: "" });
+          toSource.push({
+            path: syncConflictName(a.path, date),
+            content: theirs });
+        }
+      } else if (a.action === "theirs") {
+        const content = push
+          ? await syncFetchRemoteFile(a.path)
+          : await syncFetchLocalFile(a.path);
+        toSource.push({ path: a.path, content });
+      }
+    }
+  } catch (e) {
+    alert("Sync stopped while gathering files: "
+      + e.message + " - nothing was written yet.");
+    return;
+  }
+  // Destination writes. A push applies through the
+  // peer's guarded /api/sync/apply (one call); a pull
+  // writes locally after re-checking each destination
+  // hash against the plan (the local guard).
+  if (push) {
+    try {
+      const files = toDest.map((f) =>
+        ({ path: f.path, content: f.content }));
+      const guard = {};
+      for (const f of toDest) guard[f.path] = f.guard;
+      const d = await syncProxyJson("POST",
+        syncPeerBase() + "/api/sync/apply",
+        { files, guard });
+      applied += d.applied || 0;
+      guarded += (d.guarded || []).length;
+    } catch (e) { failed += toDest.length; }
+  } else {
+    let nowMap = {};
+    try {
+      nowMap = syncHashMap(
+        (await syncLocalHashes()).files);
+    } catch (e) {}
+    for (const f of toDest) {
+      if ((nowMap[f.path] || "") !== f.guard) {
+        guarded++;
+        continue;
+      }
+      try {
+        await syncWriteLocal(f.path, f.content);
+        applied++;
+      } catch (e) { failed++; }
+    }
+  }
+  // Source-side writes (theirs resolutions + the
+  // keep-both conflict copies) land through the same
+  // two routes, mirrored.
+  let srcNowMap = null;
+  if (push) {
+    try {
+      srcNowMap = syncHashMap(
+        (await syncLocalHashes()).files);
+    } catch (e) { srcNowMap = {}; }
+  }
+  for (const f of toSource) {
+    try {
+      if (push) {
+        // Local guard, mirrored: the local file must
+        // still be what the plan saw ("" = absent).
+        if ((srcNowMap[f.path] || "")
+            !== (srcMap[f.path] || "")) {
+          guarded++;
+          continue;
+        }
+        await syncWriteLocal(f.path, f.content);
+      }
+      else {
+        const d = await syncProxyJson("POST",
+          syncPeerBase() + "/api/sync/apply",
+          { files: [{ path: f.path, content: f.content }],
+            guard: { [f.path]: srcMap[f.path] || "" } });
+        if ((d.guarded || []).length) { guarded++; continue; }
+      }
+      applied++;
+    } catch (e) { failed++; }
+  }
+  if (!guarded && !failed) {
+    const next = syncNextBase(srcMap, dstMap, s.plan,
+      acts, date);
+    try {
+      localStorage.setItem(s.baseKey,
+        JSON.stringify(next));
+    } catch (e) {}
+  }
+  syncSession = null;
+  loadFiles();
+  alert("Sync done: " + applied + " file(s) written"
+    + (guarded ? ", " + guarded + " held back (changed "
+      + "since the plan - re-plan to see them)" : "")
+    + (failed ? ", " + failed + " failed" : "")
+    + ". Reopen files to see pulled changes.");
+  openSync();
+}
+$("toolSync").onclick = openSync;
 
 /* ---------------- Roadmap G17: encrypted backup ----------------
    Off by default - nothing happens until you create one.

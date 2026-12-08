@@ -59,8 +59,22 @@ we know about, stated plainly - most are trade-offs, not surprises.
   are skipped.
 
 ## Sync and LAN
-- LAN sync is whole-workspace overwrite by filename - no merge, no
-  conflict detection. Pull/push deliberately, not casually.
+- LAN sync is conflict-safe since v3.32: every sync is planned
+  first from SHA-256 hashes on both sides (new /api/sync/hashes
+  on both servers). Files changed on only one side copy over;
+  identical files skip; a file that changed on BOTH sides since
+  the last sync is a conflict and is never overwritten - you
+  choose per file (keep mine / keep theirs / keep both, theirs
+  preserved as a <name>.conflict-<date> copy). Writes are
+  guarded against the plan, so a file that changes between the
+  plan and the execution is held back, not clobbered. The
+  agreed hashes are kept by the initiating device (browser
+  local storage / app preferences), never as a workspace file.
+  What remains: there is still no three-way TEXT merge -
+  conflicts are resolved by choosing a side or keeping both,
+  not by merging hunks (a merge editor is a separate future
+  item), and sync never deletes: a file removed on one side
+  stays on the other until you remove it there too.
 - LAN guests authenticate with the pairing code: tokens
   expire after 12 hours, viewers are read-only (writes are
   refused), and host-only controls stay on loopback

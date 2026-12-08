@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.31.0.apk",
- "notes": "Mega File Viewer: files at or over 2,000,000 bytes open in a read-only chunked viewer (128 KiB chunks via the new /api/file/chunk endpoint on both servers) instead of loading whole into the editor - Start / Prev / Next / End paging, honest byte ranges, chunk-only find, no save path. Files from 200K to 2M keep Large File Mode. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.32.0.apk",
+ "notes": "Conflict-safe LAN sync: syncs are planned from SHA-256 hashes on both sides before anything moves - one-side changes copy, identical files skip, both-sides-changed files wait for your per-file choice (mine / theirs / keep both), and plan-guarded writes hold back anything that changed since the plan. No three-way text merge yet. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T04:46:38Z",
- "sha256": "be55f0ea9ccc3d55df9986fa36f7651302380ac63af91c2250b54a1c9725a74a",
- "sizeBytes": 20538037,
- "version": "3.31.0",
- "versionCode": 230
+ "publishedAt": "2026-12-08T05:03:03Z",
+ "sha256": "aac1f57dc5148eb88a1715c6353266ac323d11bc544cd2f553d94a084bc4d064",
+ "sizeBytes": 20546226,
+ "version": "3.32.0",
+ "versionCode": 231
 }

@@ -2,7 +2,31 @@
 
 GhostIDE desktop and Android ship on one version train. The
 in-app changelog (Settings, then About) carries the full
-198-entry history; this file covers the current run.
+199-entry history; this file covers the current run.
+
+## 3.32.0 — Dec 7, 2026 — Conflict-safe LAN sync
+
+- LAN sync no longer overwrites by filename. Both servers
+  (desktop server.py and Android IdeServer.java) now serve
+  GET /api/sync/hashes - SHA-256 per file for the sync set -
+  and /api/sync/apply learned an optional guard map: a file
+  whose destination hash moved since the plan is held back
+  and reported, never clobbered. The phone's server also
+  gains the sync bundle route, so both sides can serve the
+  same protocol.
+- Every sync is planned first from the recorded base
+  hashes: only-on-one-side and one-side-changed files
+  copy, identical files skip, both-sides-changed files
+  are conflicts. Conflicts are resolved per file - keep
+  mine, keep theirs, or keep both (theirs preserved as a
+  <name>.conflict-<date> copy). No overwrite-all. The
+  native Android flow and the new Tools "LAN sync" panel
+  run the same algorithm; the agreed hashes are stored
+  by the initiating device only, never as a workspace
+  file.
+- Still honest: no three-way text merge yet - a conflict
+  is resolved by choosing a side or keeping both - and
+  sync never deletes files.
 
 ## 3.31.0 — Dec 7, 2026 — Mega File Viewer: read-only chunked viewing
 

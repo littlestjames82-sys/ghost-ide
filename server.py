@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.31.0"
+APP_VERSION = "3.32.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -8915,6 +8915,28 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if parsed.path == "/api/sync/hashes":
+                # LAN sync (v3.32, conflict-safe): per-file
+                # SHA-256 + size for the same file set the
+                # bundle serves, so a sync client can plan
+                # (copy / skip / conflict) BEFORE moving any
+                # content. Hashes are over the UTF-8 bytes of
+                # the text exactly as the bundle serves it.
+                files = []
+                skipped = 0
+                for rel, p in iter_text_files():
+                    try:
+                        raw = p.read_text().encode("utf-8")
+                    except Exception:
+                        skipped += 1
+                        continue
+                    files.append({
+                        "path": str(rel),
+                        "sha256": _hashlib.sha256(raw).hexdigest(),
+                        "size": len(raw)})
+                return self.send_json({"files": files,
+                                       "skipped": skipped,
+                                       "workspace": str(WORKSPACE)})
             if parsed.path == "/api/sync/bundle":
                 # LAN sync (Phase 3.3): the whole workspace as JSON for
                 # the phone app to pull. Text files only, size-capped.
@@ -11003,14 +11025,40 @@ class Handler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/sync/apply":
                 # LAN sync push from the phone: write its workspace
                 # files here (same escape guard as every write).
+                # v3.32: an optional "guard" map {path: sha256}
+                # pins the destination hash the client's plan
+                # was computed against; a file whose current
+                # destination hash differs is NOT written and
+                # is reported in "guarded" - the server-side
+                # last line of defence against a stale plan
+                # clobbering newer work.
                 data = self.read_json()
+                guard = data.get("guard") or {}
                 n = 0
+                guarded = []
                 for f in data.get("files", []):
                     p = safe_path(f["path"])
+                    want = guard.get(f["path"])
+                    if want is not None:
+                        # "" is the plan-time "file absent"
+                        # sentinel; a missing or unreadable
+                        # destination hashes as "".
+                        cur = ""
+                        if p.is_file():
+                            try:
+                                cur = _hashlib.sha256(
+                                    p.read_text().encode(
+                                        "utf-8")).hexdigest()
+                            except Exception:
+                                cur = ""
+                        if cur != want:
+                            guarded.append(f["path"])
+                            continue
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(f.get("content", ""))
                     n += 1
                 return self.send_json({"ok": True, "applied": n,
+                                       "guarded": guarded,
                                        "workspace": str(WORKSPACE)})
             if parsed.path == "/api/chat":
                 data = self.read_json()
