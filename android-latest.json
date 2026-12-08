@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.27.0.apk",
- "notes": "Mobile Cycle 1 (M5): the in-app update check, closing Mobile Cycle 1. The app now checks this manifest once a day and from Settings; a newer build raises a banner with Download (opens the APK in your browser), Later (snoozes that version) and Dismiss. Nothing downloads or installs itself.",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.28.0.apk",
+ "notes": "Performance pass - Large File Mode. Files at or over 200,000 characters open in Large File Mode: syntax checks, LSP and autocomplete are off for that file, wrapping is forced off, and a status-bar chip shows the mode. The app now checks this manifest once a day and from Settings; a newer build raises a banner with Download (opens the APK in your browser), Later (snoozes that version) and Dismiss. Nothing downloads or installs itself.",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-11-23T19:37:52Z",
- "sha256": "63026729e075b33ec51b5e0e59df19818f885396845d4ae53f04df31b705f85b",
- "sizeBytes": 20529843,
- "version": "3.27.0",
- "versionCode": 226
+ "publishedAt": "2026-12-08T03:15:51Z",
+ "sha256": "5e361aafe7a47767e34afd28b2e09a9d159c10242e37782c88dd0bfd4c41064c",
+ "sizeBytes": 20529842,
+ "version": "3.28.0",
+ "versionCode": 227
 }

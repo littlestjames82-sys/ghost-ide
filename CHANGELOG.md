@@ -4,6 +4,33 @@ GhostIDE desktop and Android ship on one version train. The
 in-app changelog (Settings, then About) carries the full
 193-entry history; this file covers the current run.
 
+## 3.28.0 — Dec 7, 2026 — Large File Mode (performance pass)
+
+- Files at or over 200,000 characters now open in Large
+  File Mode instead of slowing the whole editor down.
+  The open-file warning names the mode and what it does.
+- In Large File Mode, syntax checks (no /api/check-content
+  calls), LSP (no didOpen/didChange/hover/completion) and
+  infill autocomplete are off for that file; the editor is
+  built without the lint gutter, fold gutter and
+  whitespace highlighting, and line wrapping is forced
+  off regardless of the setting. The split pane follows
+  the same mode.
+- Editing essentials stay: line numbers, history, search,
+  the keymaps including Save and the VS Code pack, the
+  theme, and syntax highlighting (CodeMirror/Lezer only
+  paints the visible range). Draft save and autosave are
+  unchanged - data safety is not a performance feature.
+- The mode is per file: switching back to a small tab
+  restores full features, and a small file edited past
+  the threshold mid-session stops diagnostics, LSP and
+  infill at once via runtime length guards. A chip in
+  the status bar - "Large file mode: checks, LSP +
+  autocomplete off" - shows whenever the current file
+  is in the mode.
+- Honest limit: extremely large files are still bounded
+  by WebView memory; see KNOWN_ISSUES.md.
+
 ## 3.27.0 — Nov 23, 2026 — In-app update check (Android)
 
 - The Android app now checks for its own updates. A

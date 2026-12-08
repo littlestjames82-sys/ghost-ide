@@ -279,6 +279,71 @@ let currentFile = null;
 let dirty = false;
 let modelUp = false;
 
+/*@@LARGEFILE@@*/
+/* v3.28.0 Large File Mode (Performance pass).
+   A file at or above LARGE_FILE_THRESHOLD chars opens
+   in Large File Mode: no syntax diagnostics (no
+   /api/check-content calls), no LSP didOpen/didChange/
+   hover/completion, no infill/ghost autocomplete, and
+   the editor state is built WITHOUT the explicit
+   lintGutter / foldGutter / highlightWhitespace
+   extensions, with line wrapping forced OFF (long-line
+   measurement is a known phone-WebView killer).
+   Syntax highlighting is KEPT: CodeMirror/Lezer
+   highlighting is viewport-incremental (it only parses
+   and paints the visible range), so it does not need a
+   full-document pass the way diagnostics/LSP/infill do.
+   Draft save and autosave are NOT cut - data safety is
+   not a performance feature - they keep their existing
+   debounces. The guards below take a plain length so
+   they can be checked at call time against the CURRENT
+   document: a small file edited past the threshold
+   mid-session stops the expensive paths immediately,
+   even though its editor state was built in full mode.
+   This block is pure (lengths in, booleans out) so the
+   UI harness can extract and drive it directly. */
+const LARGE_FILE_THRESHOLD = 200000;
+function isLargeFileSize(n) {
+  return typeof n === "number" && n >= LARGE_FILE_THRESHOLD;
+}
+function diagnosticsAllowedForLength(n, diagSetting) {
+  return diagSetting !== false && !isLargeFileSize(n);
+}
+function lspAllowedForLength(n) {
+  return !isLargeFileSize(n);
+}
+function infillAllowedForLength(n) {
+  return !isLargeFileSize(n);
+}
+try { window.__ghostLargeFile = { LARGE_FILE_THRESHOLD,
+  isLargeFileSize, diagnosticsAllowedForLength,
+  lspAllowedForLength, infillAllowedForLength }; }
+catch (e) {}
+/*@@LARGEFILE-END@@*/
+
+/* Large-mode indicator + current-doc helpers. These
+   live OUTSIDE the pure block above because they touch
+   the DOM and the live view. updateLargeChip() is
+   called on tab activation and on every doc change, so
+   the chip appears/disappears as a file crosses the
+   threshold in either direction. */
+function currentDocIsLarge() {
+  try {
+    return !!(view && view.state &&
+      isLargeFileSize(view.state.doc.length));
+  } catch (e) { return false; }
+}
+function updateLargeChip() {
+  const chip = $("largeChip");
+  if (!chip) return;
+  if (currentFile && currentDocIsLarge()) {
+    chip.textContent = "Large file mode: checks, LSP + autocomplete off";
+    chip.classList.remove("hidden");
+  } else {
+    chip.classList.add("hidden");
+  }
+}
+
 /* wrapComp MUST be initialized before the EditorView below:
    baseExtensions() runs during view creation and calls
    wrapComp.of(...). Declaring it after the view put it in the
@@ -324,8 +389,26 @@ const view = new EditorView({
   }),
 });
 
-function baseExtensions(path) {
+function baseExtensions(path, large) {
   const lang = langFor(path || "");
+  /* v3.28: `large` is decided by the caller from the
+     content length at state-creation time (see the
+     LARGEFILE block). When the caller does not say, a
+     file already in the tab store answers from its
+     stored doc length; a brand-new/null path is small.
+     In large mode the explicit lintGutter (diagComp),
+     foldGutter (foldComp keeps codeFolding() state so
+     fold commands still work), and highlightWhitespace
+     (wsComp) extensions are omitted, wrapping is forced
+     off via wrapComp, and the LSP hover/completion/F12
+     extensions are not installed at all. basicSetup and
+     syntaxHighlighting stay: basicSetup carries the
+     editing essentials (line numbers, history, search)
+     and Lezer highlighting is viewport-incremental. */
+  if (large === undefined) {
+    const st = path ? tabStates.get(path) : null;
+    large = !!(st && isLargeFileSize(st.doc.length));
+  }
   return [
     basicSetup,
     oneDark, ghostTheme, syntaxHighlighting(ghostHighlight),
@@ -355,20 +438,24 @@ function baseExtensions(path) {
       { key: "Mod-Alt-ArrowDown", run: (v) => addCursorLine(v, 1) },
       { key: "Mod-Shift-d", run: selectAllOccurrences },
     ]),
-    wrapComp.of(wrapExt()),
+    wrapComp.of(large ? [] : wrapExt()),
     indentComp.of(indentExt()),
-    wsComp.of(wsExt()),
-    diagComp.of(diagExt()),
-    foldComp.of(foldExt()),
+    wsComp.of(large ? [] : wsExt()),
+    diagComp.of(large ? [] : diagExt()),
+    foldComp.of(large ? codeFolding() : foldExt()),
     /* Desktop Cycle 2 (D4): LSP hover, completion and
        go-to-definition (F12). The three factories are
        hoisted function declarations further down (the
        TDZ rule): constructing the extensions here only
        stores the references; they run on user input,
-       long after the module has fully loaded. */
-    lspHoverExt(),
-    lspCompletionExt(),
-    keymap.of([{ key: "F12", run: (v) => { lspGoToDefinition(v); return true; } }]),
+       long after the module has fully loaded.
+       v3.28: in Large File Mode none of the three are
+       installed - no hover, no completion, no F12. */
+    ...(large ? [] : [
+      lspHoverExt(),
+      lspCompletionExt(),
+      keymap.of([{ key: "F12", run: (v) => { lspGoToDefinition(v); return true; } }]),
+    ]),
     keymap.of(foldKeymap),
     EditorView.updateListener.of((u) => {
       if (u.selectionSet || u.docChanged) {
@@ -389,6 +476,7 @@ function baseExtensions(path) {
         updateCrumbs();
       }
       if (u.docChanged) {
+        updateLargeChip();
         if (!accepting) { clearGhost(u.view); scheduleInfill(u.view); }
         if (currentFile && !dirty) { dirty = true; setSaveState("unsaved changes"); }
         if (currentFile && dirty) setSaveState("unsaved changes");
@@ -428,6 +516,10 @@ let infillSeq = 0;
 function scheduleInfill(v) {
   if (!modelUp) return;
   if (!settings.autocomplete) return;
+  /* v3.28 runtime guard: no infill at/above the large
+     threshold, checked against the CURRENT doc length
+     so a file edited past it stops costing model calls. */
+  if (v && v.state && !infillAllowedForLength(v.state.doc.length)) return;
   clearTimeout(infillTimer);
   $("autocompleteState").textContent = "autocomplete: thinking…";
   infillTimer = setTimeout(() => runInfill(v), settings.infillDelay);
@@ -778,6 +870,7 @@ function activateTab(path) {
   loadFiles();
   noteRecentFile(path);
   updateCrumbs();
+  updateLargeChip();
   refreshDiagnostics();
 }
 
@@ -800,6 +893,7 @@ function closeTab(p) {
     dirty = false;
     view.setState(EditorState.create({
       doc: "", extensions: baseExtensions(null) }));
+    updateLargeChip();
     $("currentFile").textContent = "no file open";
     setSaveState("");
     $("draftBar").classList.add("hidden");
@@ -827,13 +921,15 @@ async function openFile(path, skipGuard) {
   const r = await fetch("/api/file?path=" + encodeURIComponent(path));
   const d = await r.json();
   if (d.error) { alert(d.error); return; }
-  if (!skipGuard && d.content && d.content.length > 200000 &&
+  if (!skipGuard && d.content && isLargeFileSize(d.content.length) &&
       !confirm(path + " is " + Math.round(d.content.length / 1024) +
-        " KB - large files can make the editor sluggish, especially " +
-        "on the phone. Open it anyway?")) return;
+        " KB - it will open in Large File Mode: editing stays " +
+        "fast, but syntax checks, LSP and autocomplete are off " +
+        "for this file. Open it anyway?")) return;
   tabOrder.push(path);
   tabStates.set(path, EditorState.create({
-    doc: d.content, extensions: baseExtensions(path) }));
+    doc: d.content,
+    extensions: baseExtensions(path, isLargeFileSize(d.content.length)) }));
   tabDirty.set(path, false);
   pairNoteOpened(path, d.content);
   activateTab(path);
@@ -933,11 +1029,29 @@ function getJson(url) {
 let diagTimer = null;
 let diagProblem = null;
 function queueDiagnostics() {
+  /* v3.28 runtime guard: never even queue a check for
+     a doc currently at/above the large threshold. */
+  if (typeof view !== "undefined" && view.state &&
+      !diagnosticsAllowedForLength(view.state.doc.length, settings.diag)) {
+    clearTimeout(diagTimer);
+    return;
+  }
   clearTimeout(diagTimer);
   diagTimer = setTimeout(refreshDiagnostics, 1200);
 }
 async function refreshDiagnostics() {
   const chip = $("diagChip");
+  /* v3.28: Large File Mode - no /api/check-content
+     call at all for a large doc; the largeChip in the
+     status bar says checks are off for this file. */
+  if (currentFile && typeof view !== "undefined" && view.state &&
+      !diagnosticsAllowedForLength(view.state.doc.length, settings.diag)) {
+    diagProblem = null;
+    syntaxDiags = [];
+    if (chip) chip.classList.add("hidden");
+    updateLargeChip();
+    return;
+  }
   if (!currentFile || settings.diag === false) {
     diagProblem = null;
     if (chip) chip.classList.add("hidden");
@@ -1051,6 +1165,9 @@ function applyDiagnostics() {
 async function lspOpenFile(path, content) {
   if (!lspEnabled() || !lspLangFor(path) ||
       lspOpenPaths.has(path)) return;
+  /* v3.28: Large File Mode - no LSP didOpen for a
+     large doc (content length is the size signal). */
+  if (content != null && !lspAllowedForLength(content.length)) return;
   lspOpenPaths.add(path);
   try {
     await postJson("/api/lsp/open",
@@ -1063,6 +1180,10 @@ async function lspOpenFile(path, content) {
 function queueLspChange() {
   if (!lspEnabled() || !currentFile ||
       !lspOpenPaths.has(currentFile)) return;
+  /* v3.28 runtime guard: a doc edited past the large
+     threshold stops sending full-document didChange. */
+  if (typeof view !== "undefined" && view.state &&
+      !lspAllowedForLength(view.state.doc.length)) return;
   clearTimeout(lspChangeTimer);
   lspChangeTimer = setTimeout(async () => {
     const path = currentFile;
@@ -1119,6 +1240,7 @@ function lspHoverExt() {
   return hoverTooltip(async (viewArg, pos) => {
     if (!lspEnabled() || !currentFile ||
         !lspLangFor(currentFile)) return null;
+    if (!lspAllowedForLength(viewArg.state.doc.length)) return null;
     const path = currentFile;
     const line = viewArg.state.doc.lineAt(pos);
     try {
@@ -1158,6 +1280,7 @@ function lspCompletionExt() {
 async function lspCompletionSource(context) {
   if (!lspEnabled() || !currentFile ||
       !lspLangFor(currentFile)) return null;
+  if (!lspAllowedForLength(context.state.doc.length)) return null;
   const word = context.matchBefore(/[\w$]+/);
   if (!context.explicit && !word) return null;
   const path = currentFile;
@@ -1203,6 +1326,7 @@ function lspJumpTo(loc) {
 async function lspGoToDefinition(viewArg) {
   if (!lspEnabled() || !currentFile ||
       !lspLangFor(currentFile)) return;
+  if (!lspAllowedForLength(viewArg.state.doc.length)) return;
   const path = currentFile;
   const pos = viewArg.state.selection.main.head;
   const line = viewArg.state.doc.lineAt(pos);
@@ -5789,18 +5913,25 @@ let splitView = null;
 let splitFile = null;
 let splitDirty = false;
 
-function splitExtensions(path) {
+function splitExtensions(path, large) {
+  /* v3.28: the split pane follows the same Large File
+     Mode as the main pane - caller passes the size
+     decision; when omitted, the tab store answers. */
+  if (large === undefined) {
+    const st = path ? tabStates.get(path) : null;
+    large = !!(st && isLargeFileSize(st.doc.length));
+  }
   return [
     basicSetup,
     oneDark, ghostTheme, syntaxHighlighting(ghostHighlight),
-    wrapComp.of(wrapExt()),
+    wrapComp.of(large ? [] : wrapExt()),
     indentComp.of(indentExt()),
-    wsComp.of(wsExt()),
+    wsComp.of(large ? [] : wsExt()),
     /* Cycle 8 I9: the split pane gets the same
        compartments - it has its own extension list
        and would otherwise silently miss the cycle. */
-    diagComp.of(diagExt()),
-    foldComp.of(foldExt()),
+    diagComp.of(large ? [] : diagExt()),
+    foldComp.of(large ? codeFolding() : foldExt()),
     keymap.of(foldKeymap),
     langFor(path || ""),
     keymap.of([
@@ -5820,7 +5951,8 @@ function syncSplitBack() {
   if (!splitView || !splitFile) return;
   tabStates.set(splitFile, EditorState.create({
     doc: splitView.state.doc.toString(),
-    extensions: baseExtensions(splitFile) }));
+    extensions: baseExtensions(splitFile,
+      isLargeFileSize(splitView.state.doc.length)) }));
   tabDirty.set(splitFile, splitDirty);
 }
 
@@ -5839,21 +5971,24 @@ async function openSplit(path) {
     const r = await fetch("/api/file?path=" + encodeURIComponent(path));
     const d = await r.json();
     if (d.error) { alert(d.error); return; }
-    if (d.content && d.content.length > 200000 &&
+    if (d.content && isLargeFileSize(d.content.length) &&
         !confirm(path + " is " + Math.round(d.content.length / 1024) +
-          " KB - large files can make the editor sluggish. " +
+          " KB - it will open in Large File Mode: syntax checks, " +
+          "LSP and autocomplete are off for this file. " +
           "Open it anyway?")) return;
     docText = d.content;
     tabOrder.push(path);
     tabStates.set(path, EditorState.create({
-      doc: docText, extensions: baseExtensions(path) }));
+      doc: docText,
+      extensions: baseExtensions(path, isLargeFileSize(docText.length)) }));
     tabDirty.set(path, false);
     renderTabs();
   }
   splitFile = path;
   splitDirty = !!tabDirty.get(path);
   const st = EditorState.create({
-    doc: docText, extensions: splitExtensions(path) });
+    doc: docText,
+    extensions: splitExtensions(path, isLargeFileSize(docText.length)) });
   if (!splitView) {
     splitView = new EditorView({ state: st, parent: $("editor2") });
   } else {
@@ -6637,9 +6772,14 @@ $("setWrap").checked = settings.wrap;
 $("setWrap").onchange = (e) => {
   settings.wrap = e.target.checked;
   saveSettings();
-  const eff = { effects: wrapComp.reconfigure(wrapExt()) };
-  view.dispatch(eff);
-  if (splitView) splitView.dispatch(eff);
+  /* v3.28: wrapping stays OFF for a large doc even
+     when the setting is on - reconfigure per view
+     from each view's own doc length. */
+  view.dispatch({ effects: wrapComp.reconfigure(
+    isLargeFileSize(view.state.doc.length) ? [] : wrapExt()) });
+  if (splitView) splitView.dispatch({ effects:
+    wrapComp.reconfigure(
+      isLargeFileSize(splitView.state.doc.length) ? [] : wrapExt()) });
 };
 /* Cycle 8 I4: the diagnostics toggle reconfigures
    the gutter and clears any shown problem when it
@@ -6649,9 +6789,12 @@ $("setDiag").checked = settings.diag !== false;
 $("setDiag").onchange = (e) => {
   settings.diag = e.target.checked;
   saveSettings();
-  const eff = { effects: diagComp.reconfigure(diagExt()) };
-  view.dispatch(eff);
-  if (splitView) splitView.dispatch(eff);
+  /* v3.28: the lint gutter stays off for large docs. */
+  view.dispatch({ effects: diagComp.reconfigure(
+    isLargeFileSize(view.state.doc.length) ? [] : diagExt()) });
+  if (splitView) splitView.dispatch({ effects:
+    diagComp.reconfigure(
+      isLargeFileSize(splitView.state.doc.length) ? [] : diagExt()) });
   if (!settings.diag) {
     diagProblem = null;
     view.dispatch(setDiagnostics(view.state, []));
@@ -6694,9 +6837,14 @@ $("setFold").checked = settings.fold !== false;
 $("setFold").onchange = (e) => {
   settings.fold = e.target.checked;
   saveSettings();
-  const eff = { effects: foldComp.reconfigure(foldExt()) };
-  view.dispatch(eff);
-  if (splitView) splitView.dispatch(eff);
+  /* v3.28: large docs keep codeFolding() state but
+     never regain the fold gutter. */
+  view.dispatch({ effects: foldComp.reconfigure(
+    isLargeFileSize(view.state.doc.length) ? codeFolding() : foldExt()) });
+  if (splitView) splitView.dispatch({ effects:
+    foldComp.reconfigure(
+      isLargeFileSize(splitView.state.doc.length)
+        ? codeFolding() : foldExt()) });
 };
 $("setShort").checked = settings.shortAnswers;
 $("setShort").onchange = (e) => {
@@ -7723,7 +7871,8 @@ async function reloadOpenTab(p) {
     const d = await r.json();
     if (d.error || d.content == null) return false;
     tabStates.set(p, EditorState.create({
-      doc: d.content, extensions: baseExtensions(p) }));
+      doc: d.content,
+      extensions: baseExtensions(p, isLargeFileSize(d.content.length)) }));
     tabDirty.set(p, false);
     if (p === currentFile) activateTab(p);
     return true;
@@ -9767,7 +9916,10 @@ $("setWs").checked = !!settings.whitespace;
 $("setWs").onchange = (e) => {
   settings.whitespace = e.target.checked;
   saveSettings();
-  view.dispatch({ effects: wsComp.reconfigure(wsExt()) });
+  /* v3.28: whitespace highlighting stays off for
+     large docs. */
+  view.dispatch({ effects: wsComp.reconfigure(
+    isLargeFileSize(view.state.doc.length) ? [] : wsExt()) });
 };
 /* ---------------- Chat options + settings expansion ------
    Answer style / length live in BOTH the chat options fold

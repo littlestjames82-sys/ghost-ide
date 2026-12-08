@@ -26,10 +26,21 @@ we know about, stated plainly - most are trade-offs, not surprises.
   checking the work. Run panel + your eyes are the safety net.
 
 ## Editor
-- No split view yet (tabs, yes). A single-view refactor is the
-  blocker, tracked in PLAN.md Phase 2.5.
-- Very large files (200 KB+) can make the WebView editor sluggish,
-  especially on the phone. Work file-by-file for big artifacts.
+- Split view exists (Phase 6): the split pane is a plain editor;
+  autocomplete stays in the main pane.
+- Large files (v3.28.0): a file at or over 200,000 characters
+  opens in Large File Mode. Syntax checks, LSP and autocomplete
+  are off for that file, the lint/fold/whitespace gutters are
+  not built, and line wrapping is forced off; a chip in the
+  status bar says the mode is on. Editing, search, save, draft
+  save and autosave stay fully on, and syntax highlighting
+  stays (it only paints the visible range). A file edited past
+  the threshold mid-session stops the expensive paths at once.
+  The honest limit that remains: extremely large files are
+  still bounded by WebView memory - the whole document lives
+  in the editor state, so a multi-megabyte file can still be
+  slow to open or be killed on a small phone. Work file-by-file
+  for big artifacts.
 - Format on save needs black/ruff/prettier installed on the desktop;
   without one, the IDE says so instead of pretending.
 

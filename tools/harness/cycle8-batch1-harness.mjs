@@ -13,7 +13,7 @@ const ck = (n, c) => { console.log((c ? "PASS " : "FAIL ") + n); c ? passed++ : 
 
 ck("I1 lint gutter imported + compartment-wired",
    src.includes('from "@codemirror/lint"') &&
-   src.includes("diagComp.of(diagExt())") &&
+   src.includes("diagComp.of(large ? [] : diagExt())") &&
    src.includes("const diagComp = new Compartment();"));
 ck("I2 diagnostics come from check-content on editor text",
    src.includes('postJson("/api/check-content", {') &&

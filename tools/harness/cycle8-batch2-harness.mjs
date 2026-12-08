@@ -20,15 +20,15 @@ const split = src.slice(src.indexOf("function splitExtensions"),
 ck("I6 codeFolding + foldGutter wired via compartment",
    src.includes("codeFolding, foldGutter,") &&
    src.includes("const foldComp = new Compartment();") &&
-   base.includes("foldComp.of(foldExt())"));
+   base.includes("foldComp.of(large ? codeFolding() : foldExt())"));
 ck("I7 fold keymap in the main editor",
    base.includes("keymap.of(foldKeymap)"));
 ck("I8 settings toggle present + wired",
    html.includes('id="setFold"') &&
    src.includes('$("setFold").onchange'));
 ck("I9 split pane carries fold + diag compartments too",
-   split.includes("foldComp.of(foldExt())") &&
-   split.includes("diagComp.of(diagExt())"));
+   split.includes("foldComp.of(large ? codeFolding() : foldExt())") &&
+   split.includes("diagComp.of(large ? [] : diagExt())"));
 ck("I10 the pre-existing Fold buttons now have state to act on",
    src.includes('$("toolFold").onclick') &&
    src.includes("foldAll(view)") &&
