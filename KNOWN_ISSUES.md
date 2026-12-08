@@ -689,3 +689,10 @@ we know about, stated plainly - most are trade-offs, not surprises.
   session's digest is built at the next launch from
   that launch's recorded events; if the app was
   never reopened, no digest is generated.
+
+## Visual merge-conflict editor (v3.57.0)
+- The resolver's panes and blocks come from two sources and the panel says which: git stages (the index's base/ours/theirs, read by /api/git/conflict) with blocks parsed from the working file's markers, or - when no stages exist - the markers alone, with the panes reconstructed per side. If the working file's markers were hand-edited after the merge, the blocks reflect the file as it stands, not the stages; the stage panes remain the record of what git stored.
+- Mark resolved has NO override: a result that still contains marker-shaped lines (seven <, |, = or > at line start) cannot be saved through the resolver, even when the file is meant to contain such text (documentation about conflicts, say). Edit and save such files in the normal editor instead. The older D9 endpoint /api/git/conflict/resolve (save + stage in one call, with the client's confirm override) still exists for its original callers; the v3.57 panel does not use it.
+- Binary conflicts are detected by a NUL byte in the first 8,000 bytes of a stage blob or the working file. A binary file without an early NUL would be treated as text; git's own binary call is not consulted. The resolver offers no in-app keep-ours/keep-theirs for binaries - it shows the terminal commands and never runs checkout itself.
+- Delete/modify and other state conflicts have stages but no marker blocks: the resolver shows the stage panes and says so; resolving them stays a file-level decision (keep or remove the file, then stage) outside the block picker.
+- Saving a resolution writes the file but does not stage it until "Stage resolved file" is tapped; closing the panel mid-resolution keeps the edits only in the result box - reopening re-reads the working file from disk.

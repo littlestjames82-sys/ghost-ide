@@ -82,9 +82,11 @@ ck("D9 client: conflict editor surface",
    src.includes('"Use both (theirs first)"') &&
    bundle.includes("openConflict"));
 ck("D9 client: marker count, save block and ready-to-commit copy",
-   src.includes('"Conflicts remaining: "') &&
-   src.includes("Saving is blocked while conflict markers") &&
-   src.includes("still in the result. Save anyway?") &&
+   /* v3.57: the count is the mergeviz R-of-T line and
+      the save block is the no-override Mark-resolved
+      gate; the old confirm-override copy is gone. */
+   src.includes('" of " + conflictTotal + " resolved"') &&
+   src.includes("Mark resolved stays disabled") &&
    src.includes("all conflicts resolved, ready to commit") &&
    src.includes("git rebase --continue"));
 ck("D9 client: no new innerHTML (census holds at 101)",

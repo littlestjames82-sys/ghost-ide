@@ -4765,6 +4765,10 @@ function activateTab(path) {
   if (megaView) closeMegaViewer();
   currentFile = path;
   view.setState(tabStates.get(path));
+  /* v3.57: opening a file that carries merge
+     conflict markers offers the visual resolver. */
+  maybeConflictBanner(path,
+    tabStates.get(path).doc.toString());
   /* v3.34.0: a background tab whose state was built
      before its lazy pack arrived gets the language
      reconfigured in once the pack is in (LAZYLANG). */
@@ -9581,12 +9585,250 @@ async function applyHunks(path, d, indices, action) {
   loadFiles();
 }
 
+/*@@MERGEVIZ@@*/
+/* v3.57.0 Visual merge-conflict editor: the pure
+   engine. The D9 editor below already had panes and
+   per-block buttons; this block is the rigorous
+   parser + resolver the upgraded panel runs on, and
+   it is honest where splitConflictBlocks was silent:
+   malformed marker runs are REPORTED as problems
+   (and kept as literal text - nothing is invented or
+   dropped), marker labels ride along, and a separate
+   whole-text marker scan gates "Mark resolved" so
+   block bookkeeping is never trusted on its own.
+   Pure: no DOM, no fetch, no clock. The glue feeds it
+   text and renders what it returns. */
+function mvIsOpen(ln) { return /^<{7}( |$)/.test(ln); }
+function mvIsBase(ln) { return /^\|{7}( |$)/.test(ln); }
+function mvIsSep(ln) { return /^={7}\s*$/.test(ln); }
+function mvIsClose(ln) { return /^>{7}( |$)/.test(ln); }
+function mvLabel(ln) { return ln.slice(7).trim(); }
+
+/* Parse conflict markers into text/conflict segments.
+   Returns { segments, problems } - problems are
+   { line, kind, message } with 1-based line numbers
+   into the input. A conflict segment is
+   { kind: "conflict", ours, base, theirs, oursLabel,
+     baseLabel, theirsLabel, raw } where base is null
+   when the block has no ||||||| section. Anything
+   malformed stays literal text and earns a problem. */
+function mvParse(text) {
+  const lines = String(text == null ? "" : text)
+    .split("\n");
+  const segs = [];
+  const problems = [];
+  let buf = [];
+  const flush = () => {
+    if (buf.length) {
+      segs.push({ kind: "text", text: buf.join("\n") });
+      buf = [];
+    }
+  };
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (mvIsOpen(ln)) {
+      const startLine = i + 1;
+      const raw = [ln];
+      const ours = [], base = [], theirs = [];
+      let oursLabel = mvLabel(ln), baseLabel = "";
+      let theirsLabel = "";
+      let side = 0; /* 0 ours, 1 base, 2 theirs */
+      let sawSep = false, sawBase = false,
+        closed = false;
+      i++;
+      while (i < lines.length) {
+        const l2 = lines[i];
+        raw.push(l2);
+        i++;
+        if (mvIsClose(l2)) {
+          theirsLabel = mvLabel(l2);
+          closed = true;
+          break;
+        }
+        if (mvIsOpen(l2)) {
+          problems.push({ line: i, kind: "nested-open",
+            message: "another <<<<<<< opens inside the " +
+              "conflict block that started at line " +
+              startLine });
+          /* fall through: the line is content */
+        }
+        if (mvIsBase(l2) && side === 0) {
+          side = 1; sawBase = true;
+          baseLabel = mvLabel(l2); continue;
+        }
+        if (mvIsSep(l2) && side < 2) {
+          side = 2; sawSep = true; continue;
+        }
+        if (mvIsBase(l2) && side > 0) {
+          problems.push({ line: i, kind: "late-base",
+            message: "||||||| appears after the " +
+              "======= separator in the block from " +
+              "line " + startLine });
+        }
+        if (side === 0) ours.push(l2);
+        else if (side === 1) base.push(l2);
+        else theirs.push(l2);
+      }
+      if (!closed) {
+        problems.push({ line: startLine,
+          kind: "unterminated",
+          message: "conflict block starting at line " +
+            startLine + " has no >>>>>>> close; it is " +
+            "kept as literal text" });
+        buf.push.apply(buf, raw);
+        break;
+      }
+      if (!sawSep) {
+        problems.push({ line: startLine,
+          kind: "no-separator",
+          message: "conflict block at line " +
+            startLine + " has no ======= separator; " +
+            "its theirs side is empty" });
+      }
+      flush();
+      segs.push({ kind: "conflict",
+        ours: ours.join("\n"),
+        base: sawBase ? base.join("\n") : null,
+        theirs: theirs.join("\n"),
+        oursLabel: oursLabel, baseLabel: baseLabel,
+        theirsLabel: theirsLabel,
+        raw: raw.join("\n") });
+      continue;
+    }
+    if (mvIsSep(ln)) {
+      problems.push({ line: i + 1, kind: "stray-sep",
+        message: "======= at line " + (i + 1) +
+          " is outside any conflict block" });
+    } else if (mvIsClose(ln)) {
+      problems.push({ line: i + 1, kind: "stray-close",
+        message: ">>>>>>> at line " + (i + 1) +
+          " is outside any conflict block" });
+    } else if (mvIsBase(ln)) {
+      problems.push({ line: i + 1, kind: "stray-base",
+        message: "||||||| at line " + (i + 1) +
+          " is outside any conflict block" });
+    }
+    buf.push(ln);
+    i++;
+  }
+  flush();
+  return { segments: segs, problems: problems };
+}
+
+/* The gate scan: every marker-shaped line in a text,
+   as { line, kind } - run over the RESULT before
+   "Mark resolved" may enable, independent of how the
+   block list was resolved. */
+function mvScan(text) {
+  const out = [];
+  const lines = String(text == null ? "" : text)
+    .split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (mvIsOpen(ln)) out.push({ line: i + 1, kind: "open" });
+    else if (mvIsBase(ln)) out.push({ line: i + 1, kind: "base" });
+    else if (mvIsSep(ln)) out.push({ line: i + 1, kind: "sep" });
+    else if (mvIsClose(ln)) out.push({ line: i + 1, kind: "close" });
+  }
+  return out;
+}
+
+/* One block's replacement text for a choice:
+   "ours" | "theirs" | "ours-theirs" | "theirs-ours"
+   | { manual: "..." }. Unknown choices yield the
+   block's raw text (unresolved), never a guess. */
+function mvChoiceText(seg, choice) {
+  if (!seg || seg.kind !== "conflict") return null;
+  if (choice === "ours") return seg.ours;
+  if (choice === "theirs") return seg.theirs;
+  if (choice === "ours-theirs")
+    return [seg.ours, seg.theirs]
+      .filter((s) => s !== "").join("\n");
+  if (choice === "theirs-ours")
+    return [seg.theirs, seg.ours]
+      .filter((s) => s !== "").join("\n");
+  if (choice && typeof choice === "object" &&
+      typeof choice.manual === "string")
+    return choice.manual;
+  return seg.raw;
+}
+
+/* Assemble the result: choices maps conflict ordinal
+   (0-based, in document order) to a choice. Blocks
+   without a choice keep their raw marker text. */
+function mvResolve(segments, choices) {
+  let ord = -1;
+  return segments.map((s) => {
+    if (s.kind === "text") return s.text;
+    ord++;
+    const c = choices ? choices[ord] : undefined;
+    return mvChoiceText(s, c);
+  }).join("\n");
+}
+
+function mvProgress(segments, choices) {
+  let total = 0, resolved = 0, ord = -1;
+  for (const s of segments) {
+    if (s.kind !== "conflict") continue;
+    total++; ord++;
+    const c = choices ? choices[ord] : undefined;
+    if (c !== undefined && c !== null) resolved++;
+  }
+  return { total: total, resolved: resolved,
+           remaining: total - resolved };
+}
+
+/* Reconstruct one side's full text (context + that
+   side of every block) - the panes' content when the
+   resolver runs from markers alone and no git stage
+   text exists. side: "ours" | "base" | "theirs";
+   base contributes nothing where a block has none. */
+function mvSideText(segments, side) {
+  return segments.map((s) => {
+    if (s.kind === "text") return s.text;
+    if (side === "base")
+      return s.base == null ? "" : s.base;
+    return s[side];
+  }).join("\n");
+}
+
+/* The Mark-resolved gate over a result text: ok only
+   when no conflict blocks parse out AND the raw scan
+   finds no marker lines at all. */
+function mvGate(text) {
+  const parsed = mvParse(text);
+  const blocks = parsed.segments
+    .filter((s) => s.kind === "conflict").length;
+  const markers = mvScan(text);
+  return { ok: blocks === 0 && markers.length === 0,
+           blocks: blocks, markers: markers,
+           problems: parsed.problems };
+}
+
+window.__ghostMergeViz = {
+  parse: mvParse, scan: mvScan, resolve: mvResolve,
+  choiceText: mvChoiceText, progress: mvProgress,
+  sideText: mvSideText, gate: mvGate };
+/*@@MERGEVIZ-END@@*/
+
 /* D9: the three-pane conflict editor. The Result box
    starts from the working file; per-conflict buttons
    rewrite one marker block in the Result's current
    text (hand edits elsewhere survive), and the
    counter counts marker blocks still present. */
 let conflictPath = null;
+/* v3.57: where the resolver's panes came from -
+   "stages" (git index stages via /api/git/conflict),
+   "markers" (parsed from the file itself; no git
+   stages exist), or "binary" (a binary conflict: no
+   text resolution is possible here). conflictSaved
+   flips after Mark resolved writes the file, which
+   is what reveals the separate Stage step. */
+let conflictSource = "stages";
+let conflictBinary = false;
+let conflictSaved = false;
+let conflictInRepo = false;
 
 function splitConflictBlocks(text) {
   const lines = text.split("\n");
@@ -9720,16 +9962,46 @@ function updateConflictCount() {
   const ta = $("conflictResult");
   const el = $("conflictCount");
   if (!ta || !el) return;
-  const n = countConflictBlocks(ta.value);
-  el.textContent = "Conflicts remaining: " + n;
+  if (conflictBinary) return;
+  /* v3.57: the count and the Mark-resolved gate both
+     come from the @@MERGEVIZ@@ engine over the CURRENT
+     result text: progress against the total seen at
+     open, and the gate is a fresh parse + a raw marker
+     scan of the result - block bookkeeping alone is
+     never trusted, so a marker a hand edit leaves (or
+     adds) keeps the button disabled. There is no
+     override: a file that is meant to contain
+     marker-like text is edited in the normal editor,
+     not through the resolver. */
+  const gate = mvGate(ta.value);
+  const remaining = gate.blocks;
+  const resolved = Math.max(0,
+    conflictTotal - remaining);
+  el.textContent = conflictTotal
+    ? resolved + " of " + conflictTotal + " resolved" +
+      (remaining ? " - " + remaining + " remaining" : "")
+    : (remaining ? remaining + " conflict block" +
+        (remaining === 1 ? "" : "s") + " in the result"
+      : "No conflict blocks in the result");
+  const save = $("conflictSave");
+  if (save) save.disabled = !gate.ok;
   const msg = $("conflictMsg");
-  if (msg) {
-    msg.textContent = n
-      ? "Saving is blocked while conflict markers " +
-        "remain, unless you override on the save " +
-        "prompt (a hand-resolved file can legitimately " +
-        "contain marker-like text)."
-      : "";
+  if (msg && !conflictBinary) {
+    if (gate.ok) {
+      msg.textContent = conflictSaved
+        ? "Saved. Staging is a separate step - use " +
+          "\"Stage resolved file\" when you are ready."
+        : "";
+    } else if (gate.markers.length && !remaining) {
+      msg.textContent = "Marker lines remain in the " +
+        "result (first at line " +
+        gate.markers[0].line + "); Mark resolved " +
+        "stays disabled until none are left.";
+    } else {
+      msg.textContent = "Mark resolved stays disabled " +
+        "while conflict blocks or marker lines remain " +
+        "in the result.";
+    }
   }
 }
 
@@ -9762,8 +10034,9 @@ function renderConflictCards() {
     box.appendChild(head);
     const done = document.createElement("div");
     done.className = "dim";
-    done.textContent = "Save the result to stage it. " +
-      "Nothing is committed until you commit it.";
+    done.textContent = "Mark resolved saves the " +
+      "result; staging it is a separate tap. Nothing " +
+      "is committed until you commit it.";
     box.appendChild(done);
     conflictCardSeg = -1;
     return;
@@ -9850,6 +10123,89 @@ function renderConflictCards() {
   box.appendChild(card);
 }
 
+/* v3.57: fill the panel from a stages payload and
+   say, in the source line, exactly what the user is
+   looking at - including when the working file holds
+   no marker blocks at all (a delete/modify-style
+   conflict has stages but nothing to pick per block)
+   and when the parser found malformed markers. */
+function showConflictPanel(path, o) {
+  conflictPath = path;
+  conflictSource = o.source;
+  conflictBinary = !!o.binary;
+  conflictSaved = false;
+  conflictInRepo = !!o.inRepo;
+  conflictTotal = o.binary ? 0
+    : countConflictBlocks(o.working || "");
+  conflictCardSeg = -1;
+  $("conflictTitle").textContent =
+    "Resolve conflict: " + path;
+  $("conflictBase").textContent = o.base == null
+    ? "(no base version in this conflict)" : o.base;
+  $("conflictOurs").textContent = o.ours == null
+    ? "(no version on the current branch)" : o.ours;
+  $("conflictTheirs").textContent = o.theirs == null
+    ? "(no incoming version)" : o.theirs;
+  $("conflictResult").value = o.working || "";
+  const src = $("conflictSource");
+  const bin = $("conflictBinary");
+  bin.classList.add("hidden");
+  $("conflictPanes").classList.remove("hidden");
+  $("conflictResult").classList.remove("hidden");
+  $("conflictResultLabel").classList.remove("hidden");
+  $("conflictStage").classList.add("hidden");
+  if (o.binary) {
+    /* Binary conflicts get file-level guidance only:
+       the resolver never runs checkout itself, so the
+       keep-ours / keep-theirs commands are shown for
+       the terminal, verbatim. */
+    src.textContent = "Source: git stages - this " +
+      "conflict is binary, so there is no text to " +
+      "resolve block by block.";
+    bin.textContent = "Binary conflict. To keep one " +
+      "whole side, run in a terminal:\n" +
+      "  git checkout --ours -- " + path + "\n" +
+      "or:\n" +
+      "  git checkout --theirs -- " + path + "\n" +
+      "then stage it:\n" +
+      "  git add -- " + path + "\n" +
+      "The resolver does not run checkout for you.";
+    bin.classList.remove("hidden");
+    $("conflictPanes").classList.add("hidden");
+    $("conflictResult").classList.add("hidden");
+    $("conflictResultLabel").classList.add("hidden");
+    $("conflictSave").disabled = true;
+    $("conflictCount").textContent = "";
+    $("conflictMsg").textContent = "";
+    $("conflictBlocks").textContent = "";
+    $("conflictCards").textContent = "";
+  } else if (o.source === "stages") {
+    src.textContent = "Source: git stages (base / " +
+      "ours / theirs read from the index); the " +
+      "blocks below are parsed from the working " +
+      "file's markers." +
+      (conflictTotal ? "" : " The working file has " +
+        "no marker blocks - this is a conflict of " +
+        "file state (for example deleted on one " +
+        "side), not of text; the panes show the " +
+        "stage versions as recorded.");
+    if (o.problems && o.problems.length)
+      src.textContent += " Marker problems: " +
+        o.problems.map((p) => p.message).join(" ");
+  } else {
+    src.textContent = "Source: conflict markers in " +
+      "the file itself - no git stages exist for " +
+      "this file, so the panes are reconstructed " +
+      "from the markers." +
+      (o.problems && o.problems.length
+        ? " Marker problems: " + o.problems
+          .map((p) => p.message).join(" ") : "");
+  }
+  $("conflictPanel").classList.remove("hidden");
+  if (!o.binary) renderConflictBlocks();
+  else updateConflictCount();
+}
+
 async function openConflict(path) {
   let d = null;
   try {
@@ -9858,25 +10214,89 @@ async function openConflict(path) {
     d = await r.json();
   } catch (e) { d = null; }
   if (!d || d.error) {
-    alert((d && d.error) ||
-      "Could not load the conflict.");
+    /* v3.57: no git stages is no longer a dead end -
+       a pasted conflict or a file outside a repo
+       still resolves, from its own markers. */
+    openConflictFromMarkers(path);
     return;
   }
-  conflictPath = path;
-  conflictTotal = countConflictBlocks(d.working || "");
-  conflictCardSeg = -1;
-  $("conflictTitle").textContent =
-    "Resolve conflict: " + path;
-  $("conflictBase").textContent = d.base == null
-    ? "(no base version in this conflict)" : d.base;
-  $("conflictOurs").textContent = d.ours == null
-    ? "(no version on the current branch)" : d.ours;
-  $("conflictTheirs").textContent = d.theirs == null
-    ? "(no incoming version)" : d.theirs;
-  $("conflictResult").value = d.working || "";
-  $("conflictPanel").classList.remove("hidden");
-  renderConflictBlocks();
+  if (d.binary) {
+    showConflictPanel(path, { source: "stages",
+      binary: true, inRepo: true });
+    return;
+  }
+  const parsed = mvParse(d.working || "");
+  showConflictPanel(path, { source: "stages",
+    inRepo: true, base: d.base, ours: d.ours,
+    theirs: d.theirs, working: d.working,
+    problems: parsed.problems });
 }
+
+/* v3.57: the marker fallback. The file's own text is
+   fetched (or taken from the open tab when it is the
+   current file), parsed by @@MERGEVIZ@@, and the
+   panes are reconstructed per side. Whether the file
+   also sits unmerged in a repo decides if the Stage
+   step is offered after saving. */
+async function openConflictFromMarkers(path) {
+  let text = null;
+  if (path === currentFile && view)
+    text = view.state.doc.toString();
+  if (text == null) {
+    try {
+      const r = await fetch("/api/file?path=" +
+        encodeURIComponent(path));
+      const d = await r.json();
+      if (!d.error) text = d.content;
+    } catch (e) { text = null; }
+  }
+  if (text == null) {
+    alert("Could not load the conflict.");
+    return;
+  }
+  const parsed = mvParse(text);
+  let inRepo = false;
+  try {
+    const sr = await fetch("/api/git/status");
+    const sd = await sr.json();
+    inRepo = !!sd && !sd.error &&
+      (sd.conflicts || []).indexOf(path) >= 0;
+  } catch (e) { inRepo = false; }
+  showConflictPanel(path, { source: "markers",
+    inRepo: inRepo,
+    base: mvSideText(parsed.segments, "base"),
+    ours: mvSideText(parsed.segments, "ours"),
+    theirs: mvSideText(parsed.segments, "theirs"),
+    working: text, problems: parsed.problems });
+}
+
+/* v3.57: the open-file banner. Shown when the file
+   that just became current parses out one or more
+   conflict blocks; hidden for every other file, and
+   a dismissal lasts until the file is reopened or
+   its text changes (the count is the memory). */
+let conflictBannerFor = "";
+function maybeConflictBanner(path, text) {
+  const bar = $("conflictBanner");
+  if (!bar) return;
+  const n = text ? mvGate(text).blocks : 0;
+  const key = path + "@" + n;
+  if (!n || conflictBannerFor === key) {
+    if (!n) { bar.classList.add("hidden"); }
+    return;
+  }
+  conflictBannerFor = key;
+  $("conflictBannerText").textContent = "This file " +
+    "has " + n + " merge conflict block" +
+    (n === 1 ? "" : "s") + ".";
+  bar.classList.remove("hidden");
+}
+$("conflictBannerGo").onclick = () => {
+  $("conflictBanner").classList.add("hidden");
+  if (currentFile) openConflict(currentFile);
+};
+$("conflictBannerDismiss").onclick = () =>
+  $("conflictBanner").classList.add("hidden");
 $("conflictClose").onclick = () =>
   $("conflictPanel").classList.add("hidden");
 $("conflictResult").addEventListener("input", () => {
@@ -9885,30 +10305,53 @@ $("conflictResult").addEventListener("input", () => {
      and the counter stays live while typing. */
   renderConflictBlocks();
 });
+/* v3.57: Mark resolved. The button is disabled by
+   the gate (see updateConflictCount) until the result
+   parses clean AND scans marker-free; the handler
+   re-checks anyway. Saving goes through the normal
+   file-save path (POST /api/file - the same write
+   the editor's save makes, Local History snapshot
+   included). Staging is NOT part of saving: it is
+   the separate conflictStage tap below. The resolver
+   never runs merge, checkout, rebase or reset. */
 $("conflictSave").onclick = async () => {
-  if (!conflictPath) return;
+  if (!conflictPath || conflictBinary) return;
   const text = $("conflictResult").value;
-  const n = countConflictBlocks(text);
-  if (n > 0) {
-    if (!confirm(n + " conflict block" +
-        (n === 1 ? " is" : "s are") +
-        " still in the result. Save anyway? Only " +
-        "do this if the file is meant to contain " +
-        "marker-like text.")) {
-      $("conflictMsg").textContent = "Not saved: " +
-        n + " conflict block" +
-        (n === 1 ? "" : "s") + " remain. Resolve " +
-        "them above or edit the result by hand.";
-      return;
-    }
+  const gate = mvGate(text);
+  if (!gate.ok) {
+    $("conflictMsg").textContent = "Not saved: " +
+      gate.blocks + " conflict block(s) and " +
+      gate.markers.length + " marker line(s) remain " +
+      "in the result.";
+    return;
   }
-  const d = await postJson("/api/git/conflict/resolve",
+  const d = await postJson("/api/file",
     { path: conflictPath, content: text });
   if (d.error) { alert(d.error); return; }
-  $("conflictPanel").classList.add("hidden");
+  conflictSaved = true;
   if (conflictPath === currentFile)
     reloadCurrentFromDisk();
-  conflictPath = null;
+  refreshGit();
+  loadFiles();
+  if (conflictInRepo) {
+    $("conflictStage").classList.remove("hidden");
+    $("conflictMsg").textContent = "Saved " +
+      conflictPath + ". It is not staged yet - " +
+      "staging is the separate step.";
+  } else {
+    $("conflictMsg").textContent = "Saved " +
+      conflictPath + ".";
+  }
+  updateConflictCount();
+};
+$("conflictStage").onclick = async () => {
+  if (!conflictPath || !conflictSaved) return;
+  const d = await postJson("/api/git/stage",
+    { path: conflictPath });
+  if (d.error) { alert(d.error); return; }
+  $("conflictStage").classList.add("hidden");
+  $("conflictMsg").textContent = "Staged " +
+    conflictPath + ". Committing stays your step.";
   refreshGit();
   loadFiles();
 };

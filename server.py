@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.56.0"
+APP_VERSION = "3.57.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -7444,12 +7444,37 @@ def git_conflict_paths():
     return paths
 
 
+def _git_show_bytes(stage, path):
+    """One conflict stage's raw bytes (the text path
+    through git_out would mangle or refuse a binary
+    blob; the v3.57 binary check needs the truth)."""
+    if not shutil.which("git"):
+        return None
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(WORKSPACE), "show",
+             ":%d:%s" % (stage, path)],
+            capture_output=True, timeout=30)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    return r.stdout
+
+
+def _looks_binary(data):
+    return data is not None and b"\x00" in data[:8000]
+
+
 def git_conflict(path):
     """Base / ours / theirs stage contents plus the
     working file for one conflicted path, for the
     three-pane editor. A stage that does not exist in
     this conflict (the base of an add/add, say) comes
-    back None, never an error."""
+    back None, never an error. v3.57: a conflict whose
+    stages or working file are binary comes back with
+    binary=True and no texts - the resolver offers
+    file-level guidance there, never garbled bytes."""
     safe_path(path)
     rc, out, err, _ = git_out(["ls-files", "-u", "--", path])
     if rc != 0:
@@ -7465,6 +7490,23 @@ def git_conflict(path):
                 pass
     if not stages:
         raise ValueError("no conflict recorded for " + path)
+    binary = False
+    for n in sorted(stages):
+        if _looks_binary(_git_show_bytes(n, path)):
+            binary = True
+            break
+    wp0 = safe_path(path)
+    if not binary and wp0.is_file():
+        try:
+            with open(wp0, "rb") as fh:
+                if _looks_binary(fh.read(8000)):
+                    binary = True
+        except OSError:
+            pass
+    if binary:
+        return {"path": path, "stages": sorted(stages),
+                "binary": True, "base": None, "ours": None,
+                "theirs": None, "working": None}
     texts = {}
     for n, key in ((1, "base"), (2, "ours"),
                    (3, "theirs")):
