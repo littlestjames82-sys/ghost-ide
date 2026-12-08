@@ -1,4 +1,4 @@
-// v3.55.0 Scheduled encrypted backups.
+// v3.56.0 Scheduled encrypted backups.
 //
 // Static pins over the web sources, both servers and
 // the Android shell, plus a live drive of the
@@ -133,8 +133,8 @@ ck("SCHED py: the scheduler thread starts in main and " +
    serverPy.includes("target=_sched_loop") &&
    serverPy.includes('DATA_DIR / "backup-schedules.json"') &&
    serverPy.includes('DATA_DIR / "backup-sched.key"'));
-ck("SCHED py: version train at 3.55.0",
-   serverPy.includes('APP_VERSION = "3.55.0"'));
+ck("SCHED py: version train at 3.56.0",
+   serverPy.includes('APP_VERSION = "3.56.0"'));
 
 /* ---------- phone ---------- */
 ck("SCHED java: the three schedule routes exist in " +

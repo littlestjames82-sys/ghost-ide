@@ -660,3 +660,32 @@ we know about, stated plainly - most are trade-offs, not surprises.
   after the gap on desktop and is delivered late by
   Android on the phone - in both cases the backup
   is stamped with the actual time it was made.
+
+## Coding streaks + session digest (v3.56.0)
+- Activity is recorded by the web layer into its
+  own local store, so it follows the browser /
+  WebView profile, not the person: using GhostIDE
+  from a different browser or a fresh WebView
+  profile starts a new, empty history. It is never
+  synced between phone and desktop.
+- Only what the web layer observes is recorded:
+  saves (including autosaves), file runs, test
+  runs, agent/plan runs, git commits made from the
+  git panel, tree checkpoints, and manual backups
+  created from the backup panel. Work done outside
+  those paths - terminal git commits, edits in
+  another editor, scheduled backups firing on the
+  server - leaves no activity record, by design:
+  the log never claims what it did not see.
+- Active time is an estimate by construction:
+  gaps between recorded actions are summed with
+  each gap capped at 10 minutes. Reading, thinking
+  and work in other apps are invisible to it.
+- Raw events are kept 14 days, then folded into
+  per-day count rollups; digests for sessions older
+  than the raw window no longer exist (their days
+  still count toward streaks and the heatmap).
+- A "session" is one app launch. The previous
+  session's digest is built at the next launch from
+  that launch's recorded events; if the app was
+  never reopened, no digest is generated.

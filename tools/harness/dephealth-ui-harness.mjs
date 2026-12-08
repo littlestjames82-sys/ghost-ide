@@ -229,11 +229,11 @@ ck("DEPHEALTH drive (e): the snapshot date is rendered, states are named",
 ck("DEPHEALTH train: build.sh stages the snapshot into the APK + self-checks it",
    buildSh.includes("web/dep-snapshot.json") &&
    buildSh.includes('for f in app.js changelog.json index.html style.css dep-snapshot.json'));
-ck("DEPHEALTH train: versions on 3.55.0 / 254",
-   serverPy.includes('APP_VERSION = "3.55.0"') &&
-   ideServer.includes('static final String VERSION = "3.55.0";') &&
-   manifestXml.includes('android:versionCode="254"') &&
-   manifestXml.includes('android:versionName="3.55.0"'));
+ck("DEPHEALTH train: versions on 3.56.0 / 255",
+   serverPy.includes('APP_VERSION = "3.56.0"') &&
+   ideServer.includes('static final String VERSION = "3.56.0";') &&
+   manifestXml.includes('android:versionCode="255"') &&
+   manifestXml.includes('android:versionName="3.56.0"'));
 
 console.log("DEPHEALTH (v3.42): " + passed + " passed, " + failed + " failed");
 process.exit(failed ? 1 : 0);

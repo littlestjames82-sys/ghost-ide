@@ -1,9 +1,9 @@
 {
-  "version": "3.55.0",
-  "versionCode": 254,
-  "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.55.0.apk",
-  "sizeBytes": 23031772,
-  "sha256": "805f82f1f1d66617ab09055b62507b48612994b748dfd0b66dea680a539f5923",
+  "version": "3.56.0",
+  "versionCode": 255,
+  "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.56.0.apk",
+  "sizeBytes": 23035868,
+  "sha256": "1314bf64fc90f7f4ade0828af785c0dd8e78a36ecc7e2f72e2e623a309a3a702",
   "publishedAt": "2026-12-08T00:00:00Z",
-  "notes": "3.55.0: Scheduled encrypted backups. The Encrypted backup panel gains a schedule section: per-workspace off / daily / weekly (day + time) schedules that write backups in the exact manual-backup encrypted format through the manual backup's own code path, tagged 'scheduled' in the same backup list and restored through the same restore flow (restoring one records a restore drill). Phone scheduling is framework AlarmManager re-armed on app open - no boot permission taken, so after a reboot schedules resume when GhostIDE is next opened; the desktop scheduler runs while GhostIDE is open. A slot that passed meanwhile is marked missed with its date and offered as Run now - never run late, never back-dated. Retention keeps the newest N scheduled backups per workspace (default 7, 1-30), never touches manual backups and never deletes the last one. The schedule passphrase is held only in the platform credential store (Android Keystore on the phone, wrapped in app data on desktop), write-only through the API. Failures are recorded in the panel history with a sanitized reason and, on the phone, posted through the background-completion alert shape. Census 216 desktop / 165 Java; no new permissions (still exactly 8)."
+  "notes": "3.56.0: Coding streaks + session digest. The web layer records the activity it genuinely observes (file saves, file runs, test runs, agent and plan runs, git commits, tree checkpoints, manual encrypted backups) into its own local store - identical on phone and desktop, never inside a workspace, never sent anywhere, no new server endpoints. Tools gains Streaks & digest: current and longest streaks of active local days (an inactive today does not break the streak), a 12-week heatmap with its intensity scale stated, totals, a labelled active-time estimate (gaps between actions capped at 10 minutes), and per-session digests - the previous session's digest is ready at next launch, plus today-so-far - copyable as text and listing only the sections that session actually has. Recording can be switched off in Settings and the history cleared for real. Census unchanged (216 desktop / 165 Java); no new permissions (still exactly 8)."
 }

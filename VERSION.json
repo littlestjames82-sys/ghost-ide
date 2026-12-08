@@ -1,1 +1,14 @@
-{"android":{"version":"3.55.0","versionCode":254},"desktop":{"manifest":"https://downloads.ghostdeveloperstudio.com/latest.json","version":"3.55.0"},"latest":"3.55.0","notes":"3.55.0: Scheduled encrypted backups. The Encrypted backup panel gains a schedule section: per workspace, back up daily or weekly at a chosen time, keep the newest 1-30 scheduled backups (manual backups are never pruned, and pruning never reaches zero), with a global pause-all switch. A scheduled run uses the manual backup's own code path and format on both builds - only the file name differs (ghostide-backup-sched-...), which tags the rows in the backup list. The schedule passphrase is the one deliberate exception to 'never saved': it lives only in the platform credential store (Android Keystore on the phone; encrypted in GhostIDE's app-data folder on desktop), is write-only through the API, and restoring a scheduled backup asks for it like any backup. Desktop schedules run while GhostIDE is open; the phone runs from an Android alarm (no new permission - still exactly 8). A slot that passed while the app was off is marked missed and offered as Run now - never run late, never back-dated. Failures are recorded in the panel history with a sanitized reason and, on the phone, post a completion-style notification carrying the workspace name and outcome only. Phone schedules can require charging. Restoring a scheduled backup records a restore drill in the panel.","url":"https://github.com/littlestjames82-sys/ghost-ide/releases","version":"3.55.0"}
+{
+ "android": {
+  "version": "3.56.0",
+  "versionCode": 255
+ },
+ "desktop": {
+  "manifest": "https://downloads.ghostdeveloperstudio.com/latest.json",
+  "version": "3.56.0"
+ },
+ "latest": "3.56.0",
+ "notes": "3.56.0: Coding streaks + session digest. The web layer now records the activity it genuinely observes - file saves, file runs, test runs, agent and plan runs, git commits, tree checkpoints and manual encrypted backups - into its own local store, the same store settings and sessions live in, so the log is identical on phone and desktop, never inside a workspace, never in a file listing or sync set, and never sent anywhere (no new server endpoints). A new Tools panel, Streaks & digest, shows the current and longest streak of active local days (a today with nothing recorded yet does not break the streak), a GitHub-style 12-week heatmap with its intensity scale stated, totals, and an active-time estimate that adds the gaps between actions capped at 10 minutes each and is labelled an estimate. Digests are built per session: the previous session's digest is ready at next launch, plus a today-so-far view, each copyable as text and listing only the sections that session actually has - files touched, edits, runs, test tallies from the real records, agent runs with their task titles and outcomes, commits, checkpoints, backups. Recording can be switched off in Settings and the history cleared for real; raw events fold into per-day rollups after 14 days.",
+ "url": "https://github.com/littlestjames82-sys/ghost-ide/releases",
+ "version": "3.56.0"
+}

@@ -682,7 +682,8 @@ const settings = Object.assign(
     roleLabels: true, sliceBudget: 6000,
     attachSelection: true, attachDiff: false,
     agentRepairRounds: 3, agentMaxSteps: 50,
-    agentStepsChosen: false, lsp: true },
+    agentStepsChosen: false, lsp: true,
+    activityLog: true },
   JSON.parse(localStorage.getItem("ghostide-settings") || "{}"));
 /*@@AUTOSAVE@@*/
 /* Autosave has ONE shape (v2.37 untangle): a mode
@@ -5494,6 +5495,7 @@ async function saveFile() {
       path: currentFile, content: view.state.doc.toString() }),
   });
   pairNoteSaved();
+  actRecord("edit", { f: currentFile });
   lspDidSave(currentFile);
   dirty = false;
   tabDirty.set(currentFile, false);
@@ -7514,6 +7516,240 @@ try { window.__ghostSchedBackup = { sbNextSlot,
   sbPrunePlan }; } catch (e) {}
 /*@@SCHEDBACKUP-END@@*/
 
+/*@@ACTIVITY@@*/
+/* Coding streaks + session digest (v3.56): the pure
+   half. An activity event is {t, k, s, f?, p?, q?,
+   task?, outcome?, mode?} - t = epoch ms, k = kind
+   ("edit" | "run" | "test" | "agent" | "commit" |
+   "checkpoint" | "backup"), s = session start ms.
+   Only events the app genuinely observes are ever
+   recorded: the glue hooks the real save, run,
+   test, agent-run, commit, checkpoint and backup
+   paths - no kind is invented. Days are LOCAL
+   days, and the web layer is the day-boundary
+   authority because its Date is the device's local
+   clock while a server may run in UTC. A day key
+   comes from an offset in minutes east of UTC:
+   null means this device's local offset at that
+   instant (so a 23- or 25-hour DST day still lands
+   on exactly one key), a number pins one offset, a
+   function gives a per-instant offset (the test
+   seam). Rollups are pure functions of the event
+   list; nothing here reads storage, the network,
+   or the wall clock. */
+const ACT_GAP_CAP_MS = 10 * 60 * 1000;
+const ACT_HEAT_SCALE = [0, 1, 5, 15, 30];
+function actOffsetMin(ts, off) {
+  if (typeof off === "function") return off(ts);
+  if (typeof off === "number") return off;
+  return -new Date(ts).getTimezoneOffset();
+}
+function actDayKey(ts, off) {
+  const d = new Date(ts +
+    actOffsetMin(ts, off) * 60000);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getUTCFullYear() + "-" +
+    p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate());
+}
+function actAddDays(key, n) {
+  const p = key.split("-").map(Number);
+  const d = new Date(Date.UTC(p[0], p[1] - 1,
+    p[2] + n));
+  const q = (x) => String(x).padStart(2, "0");
+  return d.getUTCFullYear() + "-" +
+    q(d.getUTCMonth() + 1) + "-" + q(d.getUTCDate());
+}
+function actEmptyDay(date) {
+  return { date, edits: 0, runs: 0, tests: 0,
+    testPassed: 0, testFailed: 0, agentRuns: 0,
+    commits: 0, checkpoints: 0, backups: 0,
+    filesTouched: 0, activeMinutes: 0, total: 0 };
+}
+function actActiveMinutes(tsList) {
+  /* The honest estimate: sort the day's action
+     stamps, add the gaps between neighbours, and
+     cap each gap at ACT_GAP_CAP_MS - a long idle
+     stretch counts as the cap, never as work. */
+  if (!tsList || tsList.length < 2) return 0;
+  const ts = [...tsList].sort((a, b) => a - b);
+  let ms = 0;
+  for (let i = 1; i < ts.length; i++)
+    ms += Math.min(ts[i] - ts[i - 1],
+      ACT_GAP_CAP_MS);
+  return Math.round((ms / 60000) * 10) / 10;
+}
+function actRollupEvents(events, off) {
+  const days = {}, stamps = {}, files = {};
+  for (const e of events || []) {
+    if (!e || typeof e.t !== "number") continue;
+    const key = actDayKey(e.t, off);
+    const d = days[key] ||
+      (days[key] = actEmptyDay(key));
+    (stamps[key] = stamps[key] || []).push(e.t);
+    d.total++;
+    if (e.k === "edit") d.edits++;
+    else if (e.k === "run") d.runs++;
+    else if (e.k === "test") {
+      d.tests++;
+      d.testPassed += e.p | 0;
+      d.testFailed += e.q | 0;
+    }
+    else if (e.k === "agent") d.agentRuns++;
+    else if (e.k === "commit") d.commits++;
+    else if (e.k === "checkpoint") d.checkpoints++;
+    else if (e.k === "backup") d.backups++;
+    if (e.f && (e.k === "edit" || e.k === "run"))
+      (files[key] = files[key] ||
+        new Set()).add(e.f);
+  }
+  for (const key of Object.keys(days)) {
+    days[key].filesTouched = files[key]
+      ? files[key].size : 0;
+    days[key].activeMinutes =
+      actActiveMinutes(stamps[key]);
+  }
+  return days;
+}
+function actMergeDays(stored, fromEvents) {
+  /* A day lives in exactly one store (folding
+     removes its events), so the event-derived
+     rollup simply overlays the stored one. */
+  const out = {};
+  for (const k of Object.keys(stored || {}))
+    out[k] = stored[k];
+  for (const k of Object.keys(fromEvents || {}))
+    out[k] = fromEvents[k];
+  return out;
+}
+function actStreakInfo(dayMap, todayKey) {
+  let activeDays = 0, totalActions = 0;
+  let longest = 0, run = 0, prev = null;
+  const keys = Object.keys(dayMap || {}).sort();
+  for (const k of keys) {
+    const total = (dayMap[k] &&
+      dayMap[k].total) | 0;
+    if (total <= 0) continue;
+    activeDays++;
+    totalActions += total;
+    run = (prev && actAddDays(prev, 1) === k)
+      ? run + 1 : 1;
+    if (run > longest) longest = run;
+    prev = k;
+  }
+  /* Current streak: count back from today when
+     today is active, from yesterday when it is
+     not - a today with nothing recorded yet does
+     not break the streak until the day ends. */
+  let current = 0;
+  let cursor = ((dayMap[todayKey] &&
+    dayMap[todayKey].total) | 0) > 0
+    ? todayKey : actAddDays(todayKey, -1);
+  while (((dayMap[cursor] &&
+    dayMap[cursor].total) | 0) > 0) {
+    current++;
+    cursor = actAddDays(cursor, -1);
+  }
+  return { current, longest, activeDays,
+    totalActions };
+}
+function actHeatLevel(total) {
+  let lvl = 0;
+  for (let i = 0; i < ACT_HEAT_SCALE.length; i++)
+    if ((total | 0) >= ACT_HEAT_SCALE[i]) lvl = i;
+  return lvl;
+}
+function actHeatmap(dayMap, todayKey) {
+  /* 12 weeks x 7 days, GitHub-style: columns are
+     weeks, rows run Sunday..Saturday, and the last
+     column holds today. Cells after today are
+     flagged future and carry no count. */
+  const p = todayKey.split("-").map(Number);
+  const dow = new Date(Date.UTC(p[0], p[1] - 1,
+    p[2])).getUTCDay();
+  const start = actAddDays(todayKey,
+    -(11 * 7 + dow));
+  const cells = [];
+  for (let i = 0; i < 84; i++) {
+    const date = actAddDays(start, i);
+    const future = date > todayKey;
+    const total = future ? 0 :
+      ((dayMap && dayMap[date] &&
+        dayMap[date].total) | 0);
+    cells.push({ date, total,
+      level: actHeatLevel(total), future });
+  }
+  return cells;
+}
+function actDigest(events, title) {
+  /* A digest is built only from recorded events,
+     and a section appears only when its events
+     exist - a session with no test run has no
+     Tests section, ever. */
+  const evs = [...(events || [])]
+    .sort((a, b) => a.t - b.t);
+  const files = [], seenF = new Set();
+  let edits = 0, runs = 0, tests = 0, tPass = 0,
+    tFail = 0, commits = 0, ckpts = 0, bkps = 0;
+  const agents = [];
+  for (const e of evs) {
+    if (e.k === "edit" || e.k === "run") {
+      if (e.k === "edit") edits++; else runs++;
+      if (e.f && !seenF.has(e.f)) {
+        seenF.add(e.f); files.push(e.f);
+      }
+    } else if (e.k === "test") {
+      tests++; tPass += e.p | 0; tFail += e.q | 0;
+    } else if (e.k === "agent") {
+      agents.push(e);
+    } else if (e.k === "commit") commits++;
+    else if (e.k === "checkpoint") ckpts++;
+    else if (e.k === "backup") bkps++;
+  }
+  const sections = [];
+  if (files.length) {
+    const shown = files.slice(0, 30);
+    const lines = shown.map((f) => "- " + f);
+    if (files.length > shown.length)
+      lines.push("- ... and " +
+        (files.length - shown.length) + " more");
+    sections.push({ title: "Files touched (" +
+      files.length + ")", lines });
+  }
+  if (edits) sections.push({ title: "Edits",
+    lines: [edits + " file save(s)"] });
+  if (runs) sections.push({ title: "Runs",
+    lines: [runs + " file run(s)"] });
+  if (tests) sections.push({ title: "Tests",
+    lines: [tests + " test run(s): " + tPass +
+      " passed, " + tFail + " failed"] });
+  if (agents.length) sections.push({
+    title: "Agent runs (" + agents.length + ")",
+    lines: agents.map((e) => "- " +
+      (e.mode === "plan" ? "Plan: " : "") +
+      String(e.task || "(untitled task)")
+        .slice(0, 120) +
+      " - " + (e.outcome || "finished")) });
+  if (commits) sections.push({ title: "Commits",
+    lines: [commits + " commit(s)"] });
+  if (ckpts) sections.push({ title: "Checkpoints",
+    lines: [ckpts + " tree checkpoint(s) taken"] });
+  if (bkps) sections.push({ title: "Backups",
+    lines: [bkps + " encrypted backup(s) made"] });
+  const lines = ["# " + title, ""];
+  if (!sections.length)
+    lines.push("No recorded activity.");
+  for (const s of sections)
+    lines.push("## " + s.title, ...s.lines, "");
+  return { title, sections,
+    text: lines.join("\n").trimEnd() + "\n" };
+}
+try { window.__ghostActivity = { ACT_GAP_CAP_MS,
+  ACT_HEAT_SCALE, actDayKey, actAddDays,
+  actEmptyDay, actActiveMinutes, actRollupEvents,
+  actMergeDays, actStreakInfo, actHeatLevel,
+  actHeatmap, actDigest }; } catch (e) {}
+/*@@ACTIVITY-END@@*/
+
 /*@@SCROLL@@*/
 /* Auto-scroll control (v1.77): with auto-scroll on
    (the long-standing behavior) the chat always jumps
@@ -8752,6 +8988,7 @@ $("runBtn").onclick = async () => {
   tourObserve({ type: "run", file: currentFile,
     code: d.code, text: (d.stderr || "") +
       (d.stdout || "") });
+  actRecord("run", { f: currentFile });
   // Roadmap G30: error memory hooks.
   const runContent = view.state.doc.toString();
   if (d.code !== 0) {
@@ -9893,6 +10130,7 @@ $("commitBtn").onclick = async () => {
   } catch (e) { /* the review advises; it does not gate */ }
   const d = await postJson("/api/git/commit", { message: msg });
   if (d.error) { alert(d.error); return; }
+  actRecord("commit", {});
   $("commitMsg").value = "";
   addMsg("SYSTEM", "Committed: " + d.output);
   refreshGit();
@@ -14883,6 +15121,7 @@ const I18N = {
   toolRelease: { en: "Release wizard", es: "Asistente de publicación" },
   toolShipCheck: { en: "Ship check", es: "Comprobación de publicación" },
   toolHealth: { en: "Code health", es: "Salud del código" },
+  toolStreaks: { en: "🔥 Streaks & digest", es: "🔥 Racha y resumen" },
   toolUtils: { en: "Dev utilities", es: "Utilidades de desarrollo" },
   toolBackup: { en: "Encrypted backup", es: "Copia de seguridad cifrada" },
   toolApi: { en: "API client", es: "Cliente API" },
@@ -16591,6 +16830,26 @@ $("setAutoScroll").onchange = (e) => {
   settings.autoScroll = e.target.checked;
   saveSettings();
 };
+
+/* ---------------- Activity recording (v3.56) --------------
+   The Settings switch for the streaks/digest log.
+   Off means actRecord writes nothing at all; the
+   clear button wipes both activity stores. */
+$("setActivity").checked = settings.activityLog !== false;
+$("setActivity").onchange = (e) => {
+  settings.activityLog = e.target.checked;
+  saveSettings();
+};
+const setActivityClearEl = $("setActivityClear");
+if (setActivityClearEl) {
+  setActivityClearEl.onclick = () => {
+    if (!confirm("Clear all recorded activity history " +
+        "(streaks and digests)? This cannot be undone."))
+      return;
+    actClearHistory();
+    alert("Activity history cleared.");
+  };
+}
 
 
 /* ---------------- Input history (v1.78) ------------ */
@@ -18509,6 +18768,7 @@ const COMMANDS = [
   { title: "Release wizard", run: () => $("toolRelease").click() },
   { title: "Ship check", run: () => $("toolShipCheck").click() },
   { title: "Code health", run: () => $("toolHealth").click() },
+  { title: "Streaks & digest", run: () => $("toolStreaks").click() },
   { title: "Tree checkpoints", run: () => $("toolTreeCkpts").click() },
   { title: "Dev utilities", run: () => $("toolUtils").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
@@ -20051,8 +20311,10 @@ async function takeTreeCheckpoint(runId, task) {
     const d = await postJson("/api/checkpoints",
       { runId: runId || "", task: task || "",
         label: "" });
-    if (d && d.ok && d.checkpoint)
+    if (d && d.ok && d.checkpoint) {
+      actRecord("checkpoint", {});
       return { id: d.checkpoint.id };
+    }
     if (d && d.skipped)
       return { skipped: d.skipped,
         totalBytes: d.totalBytes,
@@ -20365,6 +20627,8 @@ function postRunRecord(fields) {
      substrate for later supervision), never a blocker. */
   try {
     const rec = buildRunRecord(fields);
+    actRecord("agent", { task: rec.task,
+      outcome: rec.outcome, mode: rec.mode });
     postJson("/api/agent-runs", rec).catch(() => {});
     /* S1: the same run also leaves a portable task
        record in the shared format. postRunRecord is
@@ -24431,6 +24695,8 @@ function noteTestRun(d) {
       JSON.stringify({ passed: d.passed, failed: d.failed,
         ms: d.ms, at: Date.now() }));
   } catch (e) {}
+  actRecord("test", { p: d.passed | 0,
+    q: d.failed | 0 });
   const chip = $("testChip");
   if (!chip) return;
   if (d.failed) {
@@ -31370,6 +31636,234 @@ async function hsCopyReport(res) {
 }
 $("toolHealth").onclick = openHealthScan;
 
+/* v3.56.0 Streaks + session digest glue. Storage
+   is the web layer's own local store - the same
+   store settings and sessions already live in -
+   so it behaves identically on the phone and on
+   desktop (both run this code), never sits inside
+   any workspace, never appears in a file listing
+   or a sync set, and is never sent anywhere:
+   there are no server endpoints for activity at
+   all. Raw events are kept for 14 days; older
+   days are folded into per-day rollups (counts
+   only) before their events are dropped, so
+   streaks and the 12-week heatmap keep working
+   while the raw log stays small. A session is one
+   app launch: at boot the previous launch's id is
+   remembered, which is what makes the previous
+   session's digest possible at next launch. */
+const ACT_EVENTS_KEY = "ghostide.activity.events";
+const ACT_DAYS_KEY = "ghostide.activity.days";
+const ACT_BOOT_KEY = "ghostide.activity.boot";
+const ACT_KEEP_EVENT_DAYS = 14;
+let actSessionId = 0;
+let actPrevSessionId = 0;
+try {
+  const boot = JSON.parse(
+    localStorage.getItem(ACT_BOOT_KEY) || "null")
+    || {};
+  actPrevSessionId = boot.current | 0;
+  actSessionId = Date.now();
+  localStorage.setItem(ACT_BOOT_KEY, JSON.stringify(
+    { current: actSessionId,
+      previous: actPrevSessionId }));
+} catch (e) { actSessionId = Date.now(); }
+
+function actLoadEvents() {
+  try {
+    const v = JSON.parse(
+      localStorage.getItem(ACT_EVENTS_KEY) || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+function actSaveEvents(evs) {
+  try {
+    localStorage.setItem(ACT_EVENTS_KEY,
+      JSON.stringify(evs));
+  } catch (e) { /* full/blocked: recording is
+    best-effort and never blocks the app */ }
+}
+function actLoadDays() {
+  try {
+    const v = JSON.parse(
+      localStorage.getItem(ACT_DAYS_KEY) || "{}");
+    return (v && typeof v === "object") ? v : {};
+  } catch (e) { return {}; }
+}
+function actFoldOldEvents() {
+  /* Fold every day older than the raw window into
+     the rollup store, then drop its events. A day
+     lives in exactly one of the two stores; the
+     keep-if-absent guard makes a re-fold harmless. */
+  const evs = actLoadEvents();
+  if (!evs.length) return;
+  const cutoff = actAddDays(actDayKey(Date.now()),
+    -ACT_KEEP_EVENT_DAYS);
+  const old = evs.filter(
+    (e) => actDayKey(e.t) < cutoff);
+  if (!old.length) return;
+  const days = actLoadDays();
+  const rolled = actRollupEvents(old);
+  for (const k of Object.keys(rolled))
+    if (!days[k]) days[k] = rolled[k];
+  try {
+    localStorage.setItem(ACT_DAYS_KEY,
+      JSON.stringify(days));
+  } catch (e) {}
+  actSaveEvents(evs.filter(
+    (e) => actDayKey(e.t) >= cutoff));
+}
+function actRecord(kind, detail) {
+  if (settings.activityLog === false) return;
+  try {
+    const e = Object.assign(
+      { t: Date.now(), k: kind, s: actSessionId },
+      detail || {});
+    const evs = actLoadEvents();
+    evs.push(e);
+    actSaveEvents(evs);
+  } catch (err) { /* activity never blocks */ }
+}
+function actDayMap() {
+  actFoldOldEvents();
+  return actMergeDays(actLoadDays(),
+    actRollupEvents(actLoadEvents()));
+}
+function actClearHistory() {
+  try {
+    localStorage.removeItem(ACT_EVENTS_KEY);
+    localStorage.removeItem(ACT_DAYS_KEY);
+  } catch (e) {}
+}
+
+async function actCopyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (btn) btn.textContent = "Copied ✓";
+  } catch (e) {
+    if (btn) btn.textContent =
+      "Copy failed - the text is shown above";
+  }
+}
+
+async function openStreaks() {
+  hideTools();
+  $("todoTitle").textContent = "🔥 Streaks & digest";
+  const box = $("todoResults");
+  while (box.firstChild) box.removeChild(box.firstChild);
+  $("todoPanel").classList.remove("hidden");
+  const div = (text, cls) => {
+    const el = document.createElement("div");
+    if (cls) el.className = cls;
+    el.textContent = text;
+    box.appendChild(el);
+    return el;
+  };
+  if (settings.activityLog === false) {
+    div("Activity recording is OFF (Settings → " +
+      "Record activity for streaks & digest). " +
+      "Nothing new is being recorded. What is " +
+      "shown below is only what was kept from " +
+      "before it was turned off.", "dim");
+  }
+  div("Counted from the saves, runs, test runs, " +
+    "agent runs, commits, checkpoints and backups " +
+    "this app records on this device. Activity " +
+    "never leaves the device and is never stored " +
+    "inside a project.", "dim");
+  const days = actDayMap();
+  const todayKey = actDayKey(Date.now());
+  const info = actStreakInfo(days, todayKey);
+  div("Current streak: " + info.current +
+    " day(s) · Longest streak: " + info.longest +
+    " day(s) · Active days: " + info.activeDays +
+    " · Total recorded actions: " +
+    info.totalActions);
+  const today = days[todayKey] ||
+    actEmptyDay(todayKey);
+  div("Today: " + today.total + " action(s) · " +
+    "active time (estimate): " +
+    today.activeMinutes + " min. Active time " +
+    "adds the gaps between your actions, capped " +
+    "at 10 minutes per gap - an estimate, not a " +
+    "timer.", "dim");
+  const tot = actEmptyDay("totals");
+  for (const k of Object.keys(days)) {
+    const d = days[k];
+    tot.edits += d.edits; tot.runs += d.runs;
+    tot.tests += d.tests;
+    tot.agentRuns += d.agentRuns;
+    tot.commits += d.commits;
+    tot.checkpoints += d.checkpoints;
+    tot.backups += d.backups;
+  }
+  div("All time: " + tot.edits + " save(s) · " +
+    tot.runs + " run(s) · " + tot.tests +
+    " test run(s) · " + tot.agentRuns +
+    " agent run(s) · " + tot.commits +
+    " commit(s) · " + tot.checkpoints +
+    " checkpoint(s) · " + tot.backups +
+    " backup(s)", "dim");
+  div("Last 12 weeks - intensity scale: " +
+    "0 · 1-4 · 5-14 · 15-29 · 30+ actions " +
+    "in a day:", "dim");
+  const heat = document.createElement("div");
+  heat.className = "actHeat";
+  for (const cell of actHeatmap(days, todayKey)) {
+    const c = document.createElement("div");
+    c.className = "actCell actH" + cell.level +
+      (cell.future ? " actFuture" : "");
+    c.title = cell.future ? cell.date
+      : cell.date + ": " + cell.total +
+        " action(s)";
+    heat.appendChild(c);
+  }
+  box.appendChild(heat);
+  const evs = actLoadEvents();
+  const mkDigest = (label, list) => {
+    const d = actDigest(list, label);
+    const head = document.createElement("div");
+    head.className = "findRow";
+    head.textContent = label;
+    box.appendChild(head);
+    const pre = document.createElement("pre");
+    pre.className = "actDigest";
+    pre.textContent = d.text;
+    box.appendChild(pre);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Copy digest as text";
+    btn.onclick = () => actCopyText(d.text, btn);
+    box.appendChild(btn);
+  };
+  const prev = evs.filter(
+    (e) => e.s === actPrevSessionId);
+  if (actPrevSessionId && prev.length) {
+    mkDigest("Previous session - " +
+      new Date(actPrevSessionId).toLocaleString(),
+      prev);
+  } else {
+    div("No previous-session digest yet: it is " +
+      "built at the next launch from what this " +
+      "session records.", "dim");
+  }
+  mkDigest("Today so far - " + todayKey,
+    evs.filter(
+      (e) => actDayKey(e.t) === todayKey));
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.textContent = "Clear activity history";
+  clearBtn.onclick = () => {
+    if (!confirm("Clear all recorded activity " +
+        "history (streaks and digests)? This " +
+        "cannot be undone.")) return;
+    actClearHistory();
+    openStreaks();
+  };
+  box.appendChild(clearBtn);
+}
+$("toolStreaks").onclick = openStreaks;
+
 /* ---------------- Roadmap G17: encrypted backup ----------------
    Off by default - nothing happens until you create one.
    The server zips the workspace (same file set as the zip
@@ -31411,6 +31905,7 @@ async function openBackup() {
     const d = await postJson("/api/backup/create",
       { passphrase: pw });
     if (d.error) { alert(d.error); return; }
+    actRecord("backup", { f: d.path || "" });
     addMsg("SYSTEM", "🔐 Backup created: " + d.path
       + " (" + d.files + " files, "
       + Math.round(d.size / 1024) + " KB). Move it off "

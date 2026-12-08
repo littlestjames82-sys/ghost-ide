@@ -382,13 +382,13 @@ ck("A11Y announce: agent steps feed only the " +
 
 /* ---------- versions + the honest doc ---------- */
 ck("A11Y versions: manifest + both servers at " +
-   "3.55.0 / 254, permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.55.0"') &&
-   manifestXml.includes('android:versionCode="254"') &&
+   "3.56.0 / 255, permissions still exactly 8",
+   manifestXml.includes('android:versionName="3.56.0"') &&
+   manifestXml.includes('android:versionCode="255"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.55.0"') &&
+   serverPy.includes('APP_VERSION = "3.56.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.55.0";'));
+     'static final String VERSION = "3.56.0";'));
 ck("A11Y census: no new routes on either server " +
    "(206 desktop / 142 Java)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 216 &&
