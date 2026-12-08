@@ -227,13 +227,13 @@ ck("UX guard glue: the v3.30 handler consults physKbdSeen, declared before it",
    src.includes("function kbdNotePhysKey(e)"));
 
 /* ---------- version train ---------- */
-ck("KBDMOUSE version: 3.57.0 / 256 across manifest + servers, permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.57.0"') &&
-   manifestXml.includes('android:versionCode="256"') &&
+ck("KBDMOUSE version: 3.58.0 / 257 across manifest + servers, permissions still exactly 8",
+   manifestXml.includes('android:versionName="3.58.0"') &&
+   manifestXml.includes('android:versionCode="257"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.57.0"') &&
+   serverPy.includes('APP_VERSION = "3.58.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.57.0";'));
+     'static final String VERSION = "3.58.0";'));
 
 console.log("KBDMOUSE (v3.43): " + passed + " passed, " +
   failed + " failed");

@@ -713,7 +713,7 @@
       "format": "esm"
     },
     "web/src/main.js": {
-      "bytes": 1227699,
+      "bytes": 1246416,
       "imports": [
         {
           "path": "node_modules/@codemirror/view/dist/index.js",
@@ -903,10 +903,10 @@
           "bytesInOutput": 287
         },
         "web/src/main.js": {
-          "bytesInOutput": 1028629
+          "bytesInOutput": 1044338
         }
       },
-      "bytes": 1207164
+      "bytes": 1222873
     },
     "web/chunks/markdown-CDNVGQ22.js": {
       "imports": [

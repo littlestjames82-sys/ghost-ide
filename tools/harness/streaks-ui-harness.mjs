@@ -1,4 +1,4 @@
-// v3.57.0 Coding streaks + session digest.
+// v3.58.0 Coding streaks + session digest.
 //
 // Static pins over the web sources plus a live drive
 // of the extracted @@ACTIVITY@@ block against

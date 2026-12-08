@@ -1,14 +1,14 @@
 {
  "android": {
-  "version": "3.57.0",
-  "versionCode": 256
+  "version": "3.58.0",
+  "versionCode": 257
  },
  "desktop": {
   "manifest": "https://downloads.ghostdeveloperstudio.com/latest.json",
-  "version": "3.57.0"
+  "version": "3.58.0"
  },
- "latest": "3.57.0",
- "notes": "3.57.0: Visual merge-conflict editor. The conflict resolver that already read base / ours / theirs from the git index gains the missing doors and honest gates: opening a file that carries conflict markers now raises a banner offering Resolve visually; a file with markers but no git stages (a pasted conflict, or not a repo at all) opens in the resolver from its own markers, with the panes reconstructed per side and the source labelled in the panel; malformed markers (unterminated blocks, stray separators) are reported as problems instead of being silently swallowed; Mark resolved stays disabled until the result parses clean and a raw marker scan of the result finds nothing left; saving goes through the normal file-save path (Local History snapshot included) and staging is a separate explicit tap - the resolver never runs merge, checkout, rebase or reset; binary conflicts are flagged by both servers and get file-level terminal guidance only, never garbled text.",
+ "latest": "3.58.0",
+ "notes": "3.58.0: Git time machine. A Time machine panel (Tools, for the current file) and a Project timeline (from the Git panel) walk git history through parameter extensions of the existing endpoints - no new routes: the file timeline uses git log --follow with each commit carrying the file's name AT that commit, so revisions read byte-exact even across a rename; a file at a revision is read as bytes, so a binary revision is flagged with its size, never garbled; revision diffs (vs current, vs the previous revision) pair renames instead of reporting delete + add; whole-file Blame (at HEAD) groups lines by commit. Restore writes a revision through the editor and the normal save path - Local History snapshots the current content first, git sees an ordinary uncommitted change, and the feature contains no reset, checkout, rebase or commit action anywhere. Untracked files and non-repo workspaces say so plainly and point at Local History.",
  "url": "https://github.com/littlestjames82-sys/ghost-ide/releases",
- "version": "3.57.0"
+ "version": "3.58.0"
 }

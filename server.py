@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.57.0"
+APP_VERSION = "3.58.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -7466,6 +7466,76 @@ def _looks_binary(data):
     return data is not None and b"\x00" in data[:8000]
 
 
+def _git_show_rev_bytes(rev, path):
+    """v3.58.0: one file's raw bytes at one commit
+    (git show <rev>:<path>) for the time machine. The
+    text path through git_out would mangle or refuse
+    a binary blob; the byte path tells the truth.
+    Returns (rc, bytes-or-None, stderr-text)."""
+    if not shutil.which("git"):
+        return 1, None, "git is not installed"
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(WORKSPACE), "show",
+             "%s:%s" % (rev, path)],
+            capture_output=True, timeout=30)
+    except Exception as e:
+        return 1, None, str(e)[:200]
+    err = r.stderr.decode("utf-8", "replace") if r.stderr else ""
+    return r.returncode, r.stdout, err
+
+
+def _parse_full_log(out):
+    """v3.58.0: parse `git log --format=%H%x09%at%x09%an%x09%s`
+    output into commit dicts for the time machine."""
+    commits = []
+    for line in (out or "").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 4:
+            continue
+        try:
+            when = int(parts[1])
+        except ValueError:
+            when = 0
+        commits.append({"hash": parts[0], "date": when,
+                        "author": parts[2],
+                        "subject": parts[3]})
+    return commits
+
+
+def _parse_file_log(out, fpath):
+    """v3.58.0: parse `git log --follow --name-status`
+    output for one file. Each commit dict gains the
+    file's name AT that commit (its "path"), which is
+    what a revision read must use - after a rename,
+    git show <rev>:<current-name> cannot see the
+    file. The name-status entry's last field is the
+    name in that commit (the new name for a rename).
+    """
+    commits = []
+    cur = None
+    for line in (out or "").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 4 and _re_mod.fullmatch(
+                r"[0-9a-f]{40}", parts[0]):
+            try:
+                when = int(parts[1])
+            except ValueError:
+                when = 0
+            cur = {"hash": parts[0], "date": when,
+                   "author": parts[2],
+                   "subject": parts[3], "path": fpath}
+            commits.append(cur)
+        elif cur is not None and len(parts) >= 2 and \
+                _re_mod.fullmatch(r"[A-Z]\d*", parts[0]):
+            cur["path"] = parts[-1]
+    return commits
+
+
 def git_conflict(path):
     """Base / ours / theirs stage contents plus the
     working file for one conflicted path, for the
@@ -10405,6 +10475,51 @@ class Handler(SimpleHTTPRequestHandler):
                 # GitLens-style: who last touched this line.
                 qs = urllib.parse.parse_qs(parsed.query)
                 rel = qs["path"][0]
+                if (qs.get("full") or [""])[0] == "1":
+                    # v3.58.0: the time machine's
+                    # "Blame (at HEAD)" - per-line
+                    # author/time for the whole file
+                    # at HEAD (plain git blame reads
+                    # the committed version), capped
+                    # so a huge file cannot flood the
+                    # panel.
+                    safe_path(rel)
+                    rc, out, err, _ = git_out(
+                        ["blame", "--porcelain", "--", rel])
+                    if rc != 0:
+                        return self.send_json({"ok": False})
+                    lines = []
+                    sha = ""
+                    author = ""
+                    when = 0
+                    final_no = 0
+                    for ln in out.splitlines():
+                        m_b = _re_mod.match(
+                            r"^([0-9a-f]{40}) \d+ (\d+)(?: |$)",
+                            ln)
+                        if m_b:
+                            sha = m_b.group(1)
+                            final_no = int(m_b.group(2))
+                            author = ""
+                            when = 0
+                        elif ln.startswith("author "):
+                            author = ln[7:]
+                        elif ln.startswith("author-time "):
+                            try:
+                                when = int(ln[12:] or 0)
+                            except ValueError:
+                                when = 0
+                        elif ln.startswith("\t"):
+                            lines.append({
+                                "line": final_no,
+                                "author": author,
+                                "time": when,
+                                "hash": sha[:7]})
+                            if len(lines) >= 5000:
+                                break
+                    return self.send_json({
+                        "ok": True, "lines": lines,
+                        "truncated": len(lines) >= 5000})
                 try:
                     line_no = int(qs.get("line", ["1"])[0])
                 except Exception:
@@ -10874,8 +10989,50 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"repo": True,
                                        "remotes": remotes})
             if parsed.path == "/api/git/diff":
-                rel = urllib.parse.parse_qs(parsed.query)["path"][0]
+                qs = urllib.parse.parse_qs(parsed.query)
+                rel = qs["path"][0]
                 safe_path(rel)
+                # v3.58.0: the time machine diffs a
+                # revision against the working tree
+                # (?from=<rev>) or two revisions
+                # (?from=<rev>&to=<rev>). Revisions
+                # ride the same hex pin as /api/git/
+                # show, so they can never become a
+                # flag or a path. No params = the
+                # original worktree-vs-HEAD diff.
+                frm = (qs.get("from") or [""])[0]
+                to = (qs.get("to") or [""])[0]
+                if frm or to:
+                    for rev in (frm, to):
+                        if rev and not _re_mod.fullmatch(
+                                r"[0-9a-f]{7,40}", rev):
+                            return self.send_json(
+                                {"error": "bad revision"},
+                                status=400)
+                    args = ["diff", "--no-color"]
+                    if frm and to:
+                        args += [frm, to]
+                    elif frm:
+                        args += [frm]
+                    else:
+                        args += ["HEAD", to]
+                    args += ["--", rel]
+                    # v3.58.0: across a rename the
+                    # file has a second name (its name
+                    # at the other revision); passing
+                    # both pathspecs lets git pair the
+                    # rename instead of reporting a
+                    # delete + an add.
+                    rel2 = (qs.get("path2") or [""])[0]
+                    if rel2 and rel2 != rel:
+                        safe_path(rel2)
+                        args.append(rel2)
+                    rc, out, err, _ = git_out(args)
+                    if rc != 0:
+                        raise ValueError(err.strip()[:300]
+                                           or "git diff failed")
+                    return self.send_json({"path": rel,
+                                           "diff": out})
                 rc, out, err, _ = git_out(["diff", "HEAD", "--", rel])
                 if rc != 0:
                     raise ValueError(err.strip()[:300] or "git diff failed")
@@ -10906,6 +11063,34 @@ class Handler(SimpleHTTPRequestHandler):
                 # range trick.
                 qs = urllib.parse.parse_qs(parsed.query)
                 since = (qs.get("since") or [""])[0].strip()
+                # v3.58.0: ?path=<file> serves the
+                # time machine's per-file timeline
+                # (git log --follow, full hash + date
+                # + author); ?full=1 serves the repo
+                # timeline in the same shape. Neither
+                # changes the default oneline answer.
+                fpath = (qs.get("path") or [""])[0].strip()
+                if fpath:
+                    safe_path(fpath)
+                    rc, out, err, _ = git_out(
+                        ["log", "--follow", "-100",
+                         "--name-status",
+                         "--format=%H%x09%at%x09%an%x09%s",
+                         "--", fpath])
+                    if rc != 0:
+                        return self.send_json({"commits": []})
+                    return self.send_json({
+                        "path": fpath,
+                        "commits": _parse_file_log(out,
+                                                   fpath)})
+                if (qs.get("full") or [""])[0] == "1":
+                    rc, out, err, _ = git_out(
+                        ["log", "-100",
+                         "--format=%H%x09%at%x09%an%x09%s"])
+                    if rc != 0:
+                        return self.send_json({"commits": []})
+                    return self.send_json({
+                        "commits": _parse_full_log(out)})
                 if since:
                     if not _branch_name_ok(since):
                         return self.send_json(
@@ -10939,6 +11124,62 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.send_json(
                         {"error": "bad commit hash"},
                         status=400)
+                # v3.58.0: ?path=<file> serves the time
+                # machine's file-at-a-revision read
+                # (bytes, so a binary revision is
+                # flagged, never garbled); ?names=1
+                # serves the commit's changed-files
+                # list for the repo timeline.
+                spath = (qs.get("path") or [""])[0].strip()
+                if spath:
+                    safe_path(spath)
+                    rc, data, serr = _git_show_rev_bytes(
+                        chash, spath)
+                    if rc != 0:
+                        return self.send_json(
+                            {"error": (serr or
+                                       "file not in that "
+                                       "revision")
+                                .strip()[:200]}, status=400)
+                    size = len(data or b"")
+                    if _looks_binary(data):
+                        return self.send_json({
+                            "path": spath, "hash": chash,
+                            "binary": True, "size": size,
+                            "content": None})
+                    cap = 2000000
+                    trunc = size > cap
+                    body = (data or b"")[:cap] if trunc \
+                        else (data or b"")
+                    return self.send_json({
+                        "path": spath, "hash": chash,
+                        "binary": False, "size": size,
+                        "truncated": trunc,
+                        "content": body.decode(
+                            "utf-8", "replace")})
+                if (qs.get("names") or [""])[0] == "1":
+                    rc, out, err, _ = git_out(
+                        ["show", "--name-status",
+                         "--format=", chash])
+                    if rc != 0:
+                        return self.send_json(
+                            {"error": (err or "git show "
+                                        "failed")
+                                .strip()[:200]}, status=400)
+                    files = []
+                    for ln in out.splitlines():
+                        if not ln.strip():
+                            continue
+                        fparts = ln.split("\t")
+                        if len(fparts) < 2:
+                            continue
+                        entry = {"status": fparts[0],
+                                 "path": fparts[-1]}
+                        if len(fparts) > 2:
+                            entry["oldPath"] = fparts[1]
+                        files.append(entry)
+                    return self.send_json(
+                        {"hash": chash, "files": files})
                 rc, out, err, _ = git_out(
                     ["show", "--stat", "--patch",
                      "--no-color", chash])

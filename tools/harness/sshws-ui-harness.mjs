@@ -110,7 +110,7 @@ ck("SSHWS web: the password is sent only in the " +
    !/localStorage\.setItem\([^)]*[Pp]assword/.test(src) &&
    !/localStorage\.setItem\([^)]*ssh/i.test(src));
 ck("SSHWS web: sshPanel is in the a11y focus keeper list",
-   src.includes('"sshPanel"]'));
+   src.includes('"sshPanel", "tmPanel"]'));
 
 /* ---------- live drive of the @@SSHWS@@ block ---------- */
 const blkStart = src.indexOf("/*@@SSHWS@@*/");
@@ -202,13 +202,13 @@ ck("SSHWS phone: staging script ships the four " +
    assemble.includes("libsftpbin.so") &&
    assemble.includes("libsshkeygenbin.so") &&
    assemble.includes("libsshkeyscanbin.so"));
-ck("SSHWS versions: 3.57.0 / 256 across the sources, " +
+ck("SSHWS versions: 3.58.0 / 257 across the sources, " +
    "permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.57.0"') &&
-   manifestXml.includes('android:versionCode="256"') &&
+   manifestXml.includes('android:versionName="3.58.0"') &&
+   manifestXml.includes('android:versionCode="257"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.57.0"') &&
-   ideServer.includes('VERSION = "3.57.0"'));
+   serverPy.includes('APP_VERSION = "3.58.0"') &&
+   ideServer.includes('VERSION = "3.58.0"'));
 
 console.log("SSHWS HARNESS: " + passed + " passed, " +
             failed + " failed");

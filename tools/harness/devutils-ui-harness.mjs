@@ -56,7 +56,7 @@ ck("UTILS glue: result actions (copy / insert / new file)",
    count(html, 'class="uAct"') === 15);
 ck("UTILS glue: panel registered with the a11y focus keeper",
    src.includes('"pluginPanel", "utilsPanel", "releasePanel",') &&
-   src.includes('"sshPanel"]'));
+   src.includes('"sshPanel", "tmPanel"]'));
 ck("UTILS glue: JWT note rendered from the block constant",
    src.includes('duMsg("uJwtNote", DU_JWT_NOTE)') &&
    D.DU_JWT_NOTE ===
