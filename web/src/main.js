@@ -492,6 +492,284 @@ try { window.__ghostUxPass = { UX_PHONE_MAX_WIDTH,
 catch (e) {}
 /*@@UXPASS-END@@*/
 
+/*@@KBDMOUSE@@*/
+/* v3.43.0 external keyboard + mouse / DeX pass.
+   The audit behind this build found a real but
+   scattered input story: CodeMirror owned a good
+   editor keymap (Mod-S save, the VS Code pack,
+   fold keys, F12, indentWithTab - but ONLY on the
+   main pane; the split pane had no indentWithTab,
+   so Tab walked focus out of the split editor),
+   a handful of document listeners owned the chat
+   keys (the v1.70 SHORTCUTS table), quick-open
+   keys lived in their own listeners, and whole
+   actions had no key at all (Run, Run tests, Find
+   in project, Terminal, Git, tab switching and
+   closing, Format). The shortcuts panel was a
+   hardcoded HTML table that had already drifted
+   from the real map. There were no right-click
+   menus anywhere (the tree's only menu hung off
+   its ... button), every :hover rule applied on
+   touch too (sticky hover after a tap), and the
+   v3.30 visualViewport keyboard heuristic had no
+   idea a hardware keyboard existed, so a DeX
+   window resize could be mistaken for the soft
+   keyboard opening.
+
+   This block is the pure layer. KEYMAP is the
+   single table the shortcuts panel renders from;
+   entries the new dispatcher handles carry a
+   `match` the dispatcher consumes directly, and
+   entries owned by CodeMirror or the older
+   listeners carry the exact code literal that
+   implements them (`code`), so the harness can
+   pin the panel to reality in both directions.
+   ctxMenuModel is the one source for the three
+   right-click menus (tree rows reuse the existing
+   fileMenu; tabs and the editor use #ctxMenu). */
+const KEYMAP = [
+  /* Handled by the v3.43 dispatcher (glue below). */
+  { id: "runFile", action: "runFile", keys: "F5",
+    what: "Run the current file",
+    match: { key: "F5" } },
+  { id: "runTests", action: "runTests", keys: "Shift + F5",
+    what: "Run tests",
+    match: { key: "F5", shift: true } },
+  { id: "findProject", action: "findProject",
+    keys: "Ctrl/\u2318 + Shift + F",
+    what: "Find in project",
+    match: { key: "f", mod: true, shift: true } },
+  { id: "terminalToggle", action: "terminalToggle",
+    keys: "Ctrl/\u2318 + `",
+    what: "Toggle the terminal",
+    match: { key: "`", mod: true } },
+  { id: "filesToggle", action: "filesToggle",
+    keys: "Ctrl/\u2318 + B",
+    what: "Show / hide the file tree",
+    match: { key: "b", mod: true } },
+  { id: "gitToggle", action: "gitToggle",
+    keys: "Ctrl/\u2318 + Shift + G",
+    what: "Show / hide Git",
+    match: { key: "g", mod: true, shift: true } },
+  { id: "chatToggle", action: "chatToggle",
+    keys: "Ctrl/\u2318 + J",
+    what: "Show / hide chat",
+    match: { key: "j", mod: true } },
+  { id: "formatDoc", action: "formatDoc",
+    keys: "Shift + Alt + F",
+    what: "Format document",
+    match: { key: "f", shift: true, alt: true } },
+  { id: "closeTab", action: "closeTab",
+    keys: "Ctrl/\u2318 + W",
+    what: "Close the current tab (editor or plain focus only - never while typing in a field)",
+    match: { key: "w", mod: true } },
+  { id: "reopenTab", action: "reopenTab",
+    keys: "Ctrl/\u2318 + Shift + T",
+    what: "Reopen the last closed tab",
+    match: { key: "t", mod: true, shift: true } },
+  { id: "nextTab", action: "nextTab",
+    keys: "Ctrl/\u2318 + Tab",
+    what: "Next tab", allowEditable: true,
+    match: { key: "Tab", mod: true } },
+  { id: "prevTab", action: "prevTab",
+    keys: "Ctrl/\u2318 + Shift + Tab",
+    what: "Previous tab", allowEditable: true,
+    match: { key: "Tab", mod: true, shift: true } },
+  { id: "nextTabPg", action: "nextTab",
+    keys: "Ctrl/\u2318 + PageDown",
+    what: "Next tab", allowEditable: true,
+    match: { key: "PageDown", mod: true } },
+  { id: "prevTabPg", action: "prevTab",
+    keys: "Ctrl/\u2318 + PageUp",
+    what: "Previous tab", allowEditable: true,
+    match: { key: "PageUp", mod: true } },
+  { id: "tabByIndex", action: "tabByIndex",
+    keys: "Ctrl/\u2318 + 1\u20269",
+    what: "Go to tab 1-9", allowEditable: true,
+    match: { key: "", mod: true, digit: true } },
+  { id: "focusCycle", action: "focusCycle", keys: "F6",
+    what: "Move focus: editor \u2192 chat \u2192 terminal (the way out of the editor - Tab itself always indents)",
+    allowEditable: true, match: { key: "F6" } },
+  /* Owned by the CodeMirror keymaps in
+     baseExtensions / splitExtensions. */
+  { id: "saveFile", keys: "Ctrl/\u2318 + S",
+    what: "Save (in the editor)", via: "editor",
+    code: "\"Mod-s\"" },
+  { id: "tabIndent", keys: "Tab",
+    what: "Indent - or accept the Ghost suggestion when one is shown; focus never leaves the editor",
+    via: "editor", code: "indentWithTab" },
+  { id: "tabOutdent", keys: "Shift + Tab",
+    what: "Outdent", via: "editor",
+    code: "indentWithTab" },
+  { id: "commentToggle", keys: "Ctrl/\u2318 + /",
+    what: "Toggle comment", via: "editor",
+    code: "\"Mod-/\"" },
+  { id: "moveLine", keys: "Alt + \u2191 / \u2193",
+    what: "Move line up / down", via: "editor",
+    code: "\"Alt-ArrowUp\"" },
+  { id: "copyLineDown", keys: "Shift + Alt + \u2193",
+    what: "Copy line down", via: "editor",
+    code: "\"Shift-Alt-ArrowDown\"" },
+  { id: "deleteLine", keys: "Ctrl/\u2318 + Shift + K",
+    what: "Delete line", via: "editor",
+    code: "\"Mod-Shift-k\"" },
+  { id: "nextOccurrence", keys: "Ctrl/\u2318 + D",
+    what: "Select next occurrence", via: "editor",
+    code: "\"Mod-d\"" },
+  { id: "allOccurrences",
+    keys: "Ctrl/\u2318 + Shift + D",
+    what: "Select all occurrences", via: "editor",
+    code: "\"Mod-Shift-d\"" },
+  { id: "addCursor",
+    keys: "Ctrl/\u2318 + Alt + \u2191 / \u2193",
+    what: "Add cursor above / below", via: "editor",
+    code: "\"Mod-Alt-ArrowUp\"" },
+  { id: "foldKeys",
+    keys: "Ctrl/\u2318 + Shift + [ / ]",
+    what: "Fold / unfold block", via: "editor",
+    code: "foldKeymap" },
+  { id: "gotoDef", keys: "F12",
+    what: "Go to definition (LSP, not in Large File Mode)",
+    via: "editor", code: "\"F12\"" },
+  { id: "editorFind", keys: "Ctrl/\u2318 + F",
+    what: "Find in this file (editor search)",
+    via: "codemirror", code: "basicSetup" },
+  { id: "editorUndo",
+    keys: "Ctrl/\u2318 + Z / Shift + Z",
+    what: "Undo / redo (editor)", via: "codemirror",
+    code: "basicSetup" },
+  /* Owned by the older document listeners. */
+  { id: "quickOpen", keys: "Ctrl/\u2318 + K",
+    what: "Quick open file", via: "legacy",
+    code: "openQuick(\"open\")" },
+  { id: "palette", keys: "Ctrl/\u2318 + Shift + P",
+    what: "Command palette", via: "legacy",
+    code: "openQuick(\"command\")" },
+  { id: "symbolSearch",
+    keys: "Ctrl/\u2318 + Shift + O",
+    what: "Go to symbol in this file", via: "legacy",
+    code: "openSymbols()" },
+  { id: "jumpChat", keys: "Ctrl + .",
+    what: "Jump to the chat box", via: "legacy",
+    code: "$(\"chatText\").focus()" },
+  { id: "chatOpts", keys: "Ctrl + /",
+    what: "Chat options (outside the editor)",
+    via: "legacy", code: "$(\"chatOptsBtn\").click()" },
+  { id: "clearChat", keys: "Ctrl + L",
+    what: "Clear this chat (asks first, outside the editor)",
+    via: "legacy",
+    code: "$(\"clearChatBtn\").click()" },
+  { id: "sessionStep",
+    keys: "Ctrl + Shift + \u2191 / \u2193",
+    what: "Previous / next chat", via: "legacy",
+    code: "stepSession" },
+  { id: "chatSend", keys: "Enter (in chat)",
+    what: "Send the message (Shift+Enter for a newline; Settings can require Ctrl+Enter)",
+    via: "legacy",
+    code: "$(\"chatText\").addEventListener(\"keydown\"" },
+  { id: "panelNote", keys: "\u2014",
+    what: "This panel: Tools \u2192 Keyboard shortcuts, the \u2328 chip that appears when a hardware keyboard pairs, or the command palette",
+    via: "note" },
+];
+function kbdEventFacts(e) {
+  if (!e) return { key: "", ctrl: false, meta: false,
+    shift: false, alt: false };
+  return { key: String(e.key || ""),
+    ctrl: !!e.ctrlKey, meta: !!e.metaKey,
+    shift: !!e.shiftKey, alt: !!e.altKey };
+}
+/* Does a KEYMAP `match` describe this key event?
+   `mod` means Ctrl or Cmd (either satisfies, and a
+   mod event never matches a no-mod binding); shift
+   and alt must match exactly; a one-character key
+   compares case-insensitively (Shift turns f
+   into F); `digit` matches 1-9 for tab-by-index. */
+function kbdMatch(m, ev) {
+  if (!m || !ev) return false;
+  const mod = !!(ev.ctrl || ev.meta);
+  if (m.mod ? !mod : mod) return false;
+  if (!!m.shift !== !!ev.shift) return false;
+  if (!!m.alt !== !!ev.alt) return false;
+  if (m.digit) return /^[1-9]$/.test(ev.key || "");
+  const k = String(ev.key || "");
+  if (!m.key) return false;
+  if (m.key.length === 1) return k.toLowerCase() === m.key;
+  return k === m.key;
+}
+/* Where did the key event land? The editor is
+   contentEditable but its own world; other editable
+   fields (inputs, textareas, selects) must keep
+   their keys (Ctrl+W in the chat box must never
+   close a tab). */
+function kbdTargetKind(f) {
+  if (!f) return "plain";
+  if (f.inEditor) return "editor";
+  if (f.editable) return "editable";
+  return "plain";
+}
+function kbdEntryApplies(entry, kind) {
+  if (!entry || !entry.match) return false;
+  if (kind === "editable") return !!entry.allowEditable;
+  return true;
+}
+function kbdCloseTabAllowed(kind) {
+  return kind === "editor" || kind === "plain";
+}
+/* The v3.30 soft-keyboard scroll assist fires on
+   a visualViewport height drop. Once a hardware
+   keyboard has actually been used this session,
+   a drop is a window resize (DeX, split-screen),
+   not the soft keyboard - stay quiet. */
+function uxKbdScrollAction(prevH, nowH, physKbd) {
+  return uxKeyboardOpened(prevH, nowH) && !physKbd;
+}
+/* The three right-click menus, one model. Tree
+   rows do not use this (they reuse the existing
+   fileMenu, which is the same action set); tabs
+   and the editor render from here. */
+function ctxMenuModel(kind, ctx) {
+  ctx = ctx || {};
+  if (kind === "tab") return [
+    { id: "close", label: "Close tab" },
+    { id: "closeOthers", label: "Close other tabs" },
+    { id: "closeAll", label: "Close all tabs" },
+  ];
+  if (kind === "editor") {
+    const hasSel = !!ctx.hasSel;
+    return [
+      { id: "cut", label: "Cut", disabled: !hasSel },
+      { id: "copy", label: "Copy", disabled: !hasSel },
+      { id: "paste", label: "Paste" },
+      { id: "selectAll", label: "Select all" },
+      { sep: true },
+      { id: "aiExplain",
+        label: "AI: explain selection / file" },
+      { id: "aiFix", label: "AI: find + fix bugs" },
+      { id: "inlineAi",
+        label: "AI: edit selection with a prompt\u2026" },
+    ];
+  }
+  return [];
+}
+/* Clamp a context menu inside the window with an
+   8px breathing margin on every side. */
+function ctxMenuPos(x, y, w, h, winW, winH) {
+  const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  return {
+    left: cl(x, 8, Math.max(8, winW - w - 8)),
+    top: cl(y, 8, Math.max(8, winH - h - 8)),
+  };
+}
+function keysRows() {
+  return KEYMAP.map((e) => ({ keys: e.keys, what: e.what }));
+}
+try { window.__ghostKbdMouse = { KEYMAP, kbdEventFacts,
+  kbdMatch, kbdTargetKind, kbdEntryApplies,
+  kbdCloseTabAllowed, uxKbdScrollAction,
+  ctxMenuModel, ctxMenuPos, keysRows }; }
+catch (e) {}
+/*@@KBDMOUSE-END@@*/
+
 /*@@MEGAFILE@@*/
 /* v3.31.0 Mega File Viewer.
    A file at or above MEGA_FILE_THRESHOLD opens in a
@@ -2193,6 +2471,12 @@ async function loadFiles() {
     menu.setAttribute("aria-label",
       "File options for " + f.path);
     menu.onclick = (e) => { e.stopPropagation(); showFileMenu(f, e); };
+    /* v3.43.0: right-click a tree row opens the same
+       per-file menu the ... button opens. */
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      showFileMenu(f, e);
+    };
     row.appendChild(el);
     row.appendChild(menu);
     tree.appendChild(row);
@@ -2328,6 +2612,12 @@ function renderTabs() {
     x.setAttribute("aria-label",
       "Close tab " + p.split("/").pop());
     x.onclick = (e) => { e.stopPropagation(); closeTab(p); };
+    /* v3.43.0: right-click a tab for close / close
+       others / close all (the KBDMOUSE ctx menu). */
+    t.oncontextmenu = (e) => {
+      e.preventDefault();
+      openCtxMenu("tab", { path: p }, e.clientX, e.clientY);
+    };
     t.appendChild(name);
     t.appendChild(x);
     bar.appendChild(t);
@@ -7936,6 +8226,10 @@ function splitExtensions(path, large) {
        pane (see baseExtensions). */
     EditorView.scrollMargins.of(() =>
       uxScrollMarginsFor(window.innerWidth)),
+    /* v3.43.0: the split pane never had indentWithTab -
+       Tab walked focus out of the split editor instead
+       of indenting. Same binding as the main pane. */
+    keymap.of([indentWithTab]),
     keymap.of(foldKeymap),
     /* v3.34.0: via langComp, like the main pane, so a
        lazy pack finishing its load can reconfigure the
@@ -8008,6 +8302,8 @@ async function openSplit(path) {
     extensions: splitExtensions(path, isLargeFileSize(docText.length)) });
   if (!splitView) {
     splitView = new EditorView({ state: st, parent: $("editor2") });
+    /* v3.43.0: same right-click menu as the main pane. */
+    attachEditorCtxMenu(splitView);
   } else {
     splitView.setState(st);
   }
@@ -8280,6 +8576,30 @@ $("menuDownload").onclick = async () => {
 $("menuSplit").onclick = () => {
   $("fileMenu").classList.add("hidden");
   if (menuTarget) openSplit(menuTarget.path);
+};
+/* v3.43.0: Duplicate joins the per-file menu (the
+   v2.03 dupFileBtn flow, but for the menu's target
+   file rather than the open one) so the right-click
+   menu carries the tree's full action set. */
+$("menuDuplicate").onclick = async () => {
+  $("fileMenu").classList.add("hidden");
+  if (!menuTarget || menuTarget.type === "dir") return;
+  const name = prompt("Duplicate as:",
+    copyName(menuTarget.path));
+  if (!name || name === menuTarget.path) return;
+  const r = await fetch("/api/file?path=" +
+    encodeURIComponent(menuTarget.path));
+  const d = await r.json();
+  if (d.error) { alert(d.error); return; }
+  const w = await fetch("/api/file", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: name,
+      content: d.content || "" }),
+  });
+  const wd = await w.json();
+  if (wd.error) { alert(wd.error); return; }
+  loadFiles();
 };
 
 /* ---------------- Agent v2: checkpoints + resume wiring ---- */
@@ -22147,6 +22467,13 @@ window.addEventListener("resize", () => {
    CodeMirror keeps the cursor line a margin away from
    the bottom edge on every scroll-into-view. */
 let uxViewportPrevH = null;
+/* v3.43.0: set by the KBDMOUSE glue the first time a
+   hardware-keyboard-style key event arrives (a modifier
+   chord, an F-key, Tab). The viewport handler below
+   consults it through uxKbdScrollAction so a DeX or
+   split-screen window resize is never mistaken for
+   the soft keyboard opening. */
+let physKbdSeen = false;
 function uxKeepCursorVisible() {
   try {
     if (!view || !view.hasFocus) return;
@@ -22165,7 +22492,8 @@ function uxKeepComposerVisible() {
 function uxOnViewportResize() {
   const vv = window.visualViewport;
   const h = vv ? vv.height : window.innerHeight;
-  const opened = uxKeyboardOpened(uxViewportPrevH, h);
+  const opened = uxKbdScrollAction(
+    uxViewportPrevH, h, physKbdSeen);
   uxViewportPrevH = h;
   if (!opened) return;
   if (!uxIsPhoneWidth(window.innerWidth)) return;
@@ -22195,6 +22523,227 @@ $("kbChip").onclick = () => {
   $("kbChip").classList.add("hidden");
   $("keysPanel").classList.remove("hidden");
 };
+
+/* ---------------- v3.43.0 KBDMOUSE glue -------------
+   The dispatcher consumes the KEYMAP entries that
+   carry a `match` (the pure block above); the
+   actions map is keyed by each entry's `action`,
+   and the harness pins that every KEYMAP action
+   resolves here. The shortcuts panel renders from
+   the same table. Context menus: tree rows reuse
+   showFileMenu (wired in the tree renderer); tabs
+   and both editors render #ctxMenu from
+   ctxMenuModel. */
+function kbdNotePhysKey(e) {
+  if (physKbdSeen) return;
+  if (e.ctrlKey || e.metaKey || e.altKey ||
+      /^F\d{1,2}$/.test(e.key || "") || e.key === "Tab")
+    physKbdSeen = true;
+}
+function kbdStepTab(dir) {
+  if (tabOrder.length < 2) return;
+  let i = tabOrder.indexOf(currentFile);
+  if (i < 0) i = dir > 0 ? -1 : 0;
+  const p = tabOrder[
+    (i + dir + tabOrder.length) % tabOrder.length];
+  if (!p) return;
+  if (p === splitFile) {
+    if (splitView) splitView.focus();
+    return;
+  }
+  stashTab();
+  activateTab(p);
+}
+const KBD_ACTIONS = {
+  runFile() { $("runBtn").click(); },
+  runTests() { $("toolTests").click(); },
+  findProject() { $("findBtn").click(); },
+  terminalToggle() {
+    if ($("termPane").classList.contains("hidden"))
+      openTermPane("shell");
+    else $("termClose").click();
+  },
+  filesToggle() { $("viewFiles").click(); },
+  gitToggle() { $("viewGit").click(); },
+  chatToggle() { $("viewChat").click(); },
+  formatDoc() { formatCurrentFile(); },
+  closeTab() { if (currentFile) closeTab(currentFile); },
+  reopenTab() {
+    const p = closedStack.pop();
+    if (p) openFile(p);
+  },
+  nextTab() { kbdStepTab(1); },
+  prevTab() { kbdStepTab(-1); },
+  tabByIndex(n) {
+    const p = tabOrder[n];
+    if (!p || p === currentFile) return;
+    if (p === splitFile) {
+      if (splitView) splitView.focus();
+      return;
+    }
+    stashTab();
+    activateTab(p);
+  },
+  focusCycle() {
+    if (view.hasFocus) { $("chatText").focus(); return; }
+    if (document.activeElement === $("chatText")) {
+      if (!$("termPane").classList.contains("hidden")) {
+        $("termCmd").focus();
+        return;
+      }
+      view.focus();
+      return;
+    }
+    view.focus();
+  },
+};
+document.addEventListener("keydown", (e) => {
+  kbdNotePhysKey(e);
+  if (e.defaultPrevented) return;
+  const t = e.target;
+  const inEditor = !!(t && t.closest &&
+    t.closest(".cm-editor"));
+  const editable = !inEditor && !!(t &&
+    (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
+     t.tagName === "SELECT" || t.isContentEditable));
+  const kind = kbdTargetKind({ inEditor, editable });
+  for (const en of KEYMAP) {
+    if (!en.match) continue;
+    if (!kbdEntryApplies(en, kind)) continue;
+    if (!kbdMatch(en.match, kbdEventFacts(e))) continue;
+    if (en.id === "closeTab" && !kbdCloseTabAllowed(kind))
+      continue;
+    e.preventDefault();
+    const a = KBD_ACTIONS[en.action];
+    if (a) a(en.match.digit ? Number(e.key) - 1
+      : undefined);
+    break;
+  }
+});
+
+/* The shortcuts panel renders from KEYMAP - the
+   table the dispatcher and the code pins share -
+   so the list cannot drift from the real map. */
+function renderKeysPanel() {
+  const tb = $("keysRows");
+  if (!tb) return;
+  while (tb.firstChild) tb.removeChild(tb.firstChild);
+  for (const r of keysRows()) {
+    const tr = document.createElement("tr");
+    const a = document.createElement("td");
+    a.textContent = r.keys;
+    const b = document.createElement("td");
+    b.textContent = r.what;
+    tr.appendChild(a);
+    tr.appendChild(b);
+    tb.appendChild(tr);
+  }
+}
+renderKeysPanel();
+
+/* #ctxMenu: the tab + editor right-click menu.
+   Focus goes to the first item on open and returns
+   to the opener on close (the a11y rules from
+   v3.40); Esc and an outside click close it. */
+let ctxReturnFocus = null;
+function closeCtxMenu() {
+  const m = $("ctxMenu");
+  if (!m || m.classList.contains("hidden")) return;
+  m.classList.add("hidden");
+  if (ctxReturnFocus && ctxReturnFocus.focus) {
+    try { ctxReturnFocus.focus(); } catch (e) {}
+  }
+  ctxReturnFocus = null;
+}
+function openCtxMenu(kind, ctx, x, y) {
+  const m = $("ctxMenu");
+  if (!m) return;
+  while (m.firstChild) m.removeChild(m.firstChild);
+  for (const it of ctxMenuModel(kind, ctx)) {
+    if (it.sep) {
+      const s = document.createElement("div");
+      s.className = "ctxSep";
+      m.appendChild(s);
+      continue;
+    }
+    const b = document.createElement("button");
+    b.textContent = it.label;
+    b.setAttribute("role", "menuitem");
+    if (it.disabled) b.disabled = true;
+    b.onclick = () => {
+      closeCtxMenu();
+      ctxRunAction(kind, it.id, ctx);
+    };
+    m.appendChild(b);
+  }
+  ctxReturnFocus = document.activeElement;
+  m.classList.remove("hidden");
+  const r = m.getBoundingClientRect();
+  const pos = ctxMenuPos(x, y, r.width, r.height,
+    window.innerWidth, window.innerHeight);
+  m.style.left = pos.left + "px";
+  m.style.top = pos.top + "px";
+  const first = m.querySelector(
+    "button:not([disabled])");
+  if (first) first.focus();
+}
+function ctxRunAction(kind, id, ctx) {
+  if (kind === "tab") {
+    if (id === "close") closeTab(ctx.path);
+    else if (id === "closeOthers") {
+      for (const p of othersOf(tabOrder.slice(),
+        ctx.path)) closeTab(p);
+      renderTabs();
+    } else if (id === "closeAll") {
+      for (const p of tabOrder.slice()) closeTab(p);
+      renderTabs();
+    }
+    return;
+  }
+  if (kind === "editor") {
+    const v = (splitView && splitView.hasFocus)
+      ? splitView : view;
+    if (id === "cut") document.execCommand("cut");
+    else if (id === "copy") document.execCommand("copy");
+    else if (id === "paste") {
+      if (!document.execCommand("paste") &&
+          navigator.clipboard &&
+          navigator.clipboard.readText) {
+        navigator.clipboard.readText().then((txt) => {
+          if (!txt) return;
+          const sel = v.state.selection.main;
+          v.dispatch({ changes: { from: sel.from,
+            to: sel.to, insert: txt } });
+          v.focus();
+        }).catch(() => {});
+      }
+    }
+    else if (id === "selectAll")
+      v.dispatch({ selection: { anchor: 0,
+        head: v.state.doc.length } });
+    else if (id === "aiExplain") $("aiExplain").click();
+    else if (id === "aiFix") $("aiFix").click();
+    else if (id === "inlineAi") startInlineAi();
+  }
+}
+document.addEventListener("click", (e) => {
+  const m = $("ctxMenu");
+  if (m && !m.classList.contains("hidden") &&
+      !m.contains(e.target)) closeCtxMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeCtxMenu();
+});
+function attachEditorCtxMenu(v) {
+  if (!v || !v.dom) return;
+  v.dom.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    const sel = v.state.selection.main;
+    openCtxMenu("editor", { hasSel: !sel.empty },
+      e.clientX, e.clientY);
+  });
+}
+attachEditorCtxMenu(view);
 
 /* ---------------- Roadmap G34: app-state carry -------- */
 /*@@STATE@@*/

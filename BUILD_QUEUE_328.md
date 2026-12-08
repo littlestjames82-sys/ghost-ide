@@ -29,8 +29,9 @@ Parent verifies each builder report item-by-item before relaying.
 
 ## Wave 1 (approved Dec 7) — COMPLETE (v3.28.0–v3.40.0)
 
-## Wave 2
-- v3.43.0 External keyboard + mouse / DeX pass
+- v3.43.0 External keyboard + mouse / DeX pass (@@KBDMOUSE@@ KEYMAP as the single source: the shortcuts panel is generated from it and the new global dispatcher consumes it - F5 run, Shift+F5 tests, Ctrl+Shift+F find in project, Ctrl+` terminal, Ctrl+B tree, Ctrl+Shift+G git, Ctrl+J chat, Shift+Alt+F format, Ctrl+W close tab guarded away from text fields, Ctrl+Shift+T reopen tab, Ctrl+Tab/PageDown stepping, Ctrl+1-9, F6 focus cycle; split pane finally gets indentWithTab so Tab stops escaping it; right-click menus for tree (existing fileMenu + new Duplicate), tabs and both editors via shared #ctxMenu with focus return; all :hover rules gated behind (hover: hover) and (pointer: fine); no wheel listener anywhere, pinned; v3.30 viewport assist gains the physKbdSeen hardware-keyboard guard for DeX/split-screen resizes; kbdmouse harness 33/33, run-all 166/168)
+
+## Wave 2 (remaining)
 - v3.44.0 Foldable / tablet tri-pane layout
 - v3.45.0 Theme importer (VS Code themes) + font picker (bundled coding fonts)
 - v3.46.0 Plugin gallery (curated, one-tap install/remove)

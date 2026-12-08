@@ -122,6 +122,23 @@ we know about, stated plainly - most are trade-offs, not surprises.
   meet the 40px touch minimum like the rest of the
   phone chrome. These are WebView-level behaviours
   proven by harness pins, not on a physical phone yet.
+- External keyboard + mouse (v3.43.0): a hardware
+  keyboard gets the full shortcut map (the Shortcuts
+  panel renders from the same KEYMAP table the key
+  dispatcher consumes, so the list cannot drift),
+  Tab indents in both editor panes and never walks
+  focus out while editing (F6 moves focus instead),
+  and right-click opens real context menus (tree,
+  tabs, editor). Once a hardware keyboard has been
+  used, the soft-keyboard viewport assist ignores
+  window resizes (DeX, split-screen). All of this is
+  proven by harness drives of the decision layer and
+  wiring pins - no Bluetooth keyboard, mouse or DeX
+  dock has been near the sandbox, so the first real
+  hardware session is still owed by reality. Editor
+  Paste in the right-click menu depends on WebView
+  clipboard permission; when it is refused the menu
+  item quietly does nothing and Ctrl+V still works.
 - Updates (v3.29.0): the update banner downloads the new APK
   inside the app and verifies its size and SHA-256 against the
   update manifest before offering Install; a mismatch discards

@@ -56,7 +56,12 @@ ck("UX src: visualViewport resize wiring exists and " +
    src.includes("window.visualViewport.addEventListener(") &&
    src.includes('"resize", uxOnViewportResize') &&
    src.includes("function uxOnViewportResize()") &&
-   src.includes("uxKeyboardOpened(uxViewportPrevH, h)"));
+   /* v3.43.0: the decision now routes through
+      uxKbdScrollAction (KBDMOUSE), which wraps
+      uxKeyboardOpened with the hardware-keyboard
+      guard - the pure-block decision rule stands. */
+   src.includes("uxKbdScrollAction(") &&
+   src.includes("uxViewportPrevH, h, physKbdSeen);"));
 const wiring = src.split("function uxOnViewportResize()")[1] || "";
 ck("UX src: wiring is phone-guarded (desktop widths " +
    "return before any scrolling)",
