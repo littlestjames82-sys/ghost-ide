@@ -245,6 +245,26 @@ we know about, stated plainly - most are trade-offs, not surprises.
   crash and leaves no report either. The handler and
   screen are proven by JVM tests and harness pins;
   a real crash has not yet been driven on a phone.
+- Dependency health (v3.42.0): the Tools panel scans the
+  workspace root's package.json, requirements.txt, Pipfile
+  and pyproject.toml against a small bundled snapshot
+  (web/dep-snapshot.json, dated 2026-12-08, 27 entries) of
+  well-known compromised, sabotaged, yanked and
+  critical-vulnerability versions. It is fully offline and
+  report-only - it never edits a manifest. Real limits,
+  stated in the panel itself: the snapshot is a curated
+  starter set, not a live feed, so a dependency with no
+  entry has NOT been checked against current data and the
+  panel says exactly that - it never calls a dependency
+  problem-free or current. A ranged constraint (^, ~, >=)
+  is checked at the lowest version it allows, and an
+  upper-bound-only constraint (<x) at its bound; whether
+  the version actually installed in node_modules or a
+  virtualenv is in a listed range is not checked (the scan
+  reads manifests, not installed trees, and there may be
+  no installed tree on the phone). The pyproject reader
+  is deliberately small: the PEP 621 [project] dependencies
+  array and the poetry dependency tables only.
 - arm64-v8a only. Older 32-bit phones cannot load the engine.
 - The 3B model wants a phone with ~6 GB RAM or more; on smaller
   phones it may load slowly or be killed by the OS under pressure.

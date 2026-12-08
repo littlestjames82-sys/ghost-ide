@@ -1,10 +1,1 @@
-{
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.41.0.apk",
- "notes": "Java-side crash catcher: a crash in the app's own code is written to a report on the phone, and the next launch opens on a crash screen showing what happened, with Share, Copy and Dismiss. Nothing is sent anywhere automatically - the report leaves the phone only when you share it. Honest limit: a native fault that kills the process without a Java exception cannot be caught by a Java handler. No permission changes (still 8).",
- "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T08:32:53Z",
- "sha256": "eb9706afbc8cdd36b977f8c6f6beed29524a10fb8c3bcbaec2becaaf6f665367",
- "sizeBytes": 21191010,
- "version": "3.41.0",
- "versionCode": 240
-}
+{"apkUrl":"https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.42.0.apk","notes":"Dependency health check: a new Tools panel scans your project's manifests (package.json, requirements.txt, Pipfile, pyproject.toml) against a small bundled offline snapshot of well-known compromised, sabotaged, yanked and critical-vulnerability package versions, dated 2026-12-08. Fully offline and report-only: nothing is looked up online and no manifest is changed. Each dependency is flagged with the snapshot note, marked unpinned, or reported as having no snapshot entry (not checked against live data) - the snapshot is a starter set, not a live feed, and the panel says so. No permission changes (still 8).","notesUrl":"https://ghostdeveloperstudio.com/ghost-ide/","publishedAt":"2026-12-08T08:51:13Z","sha256":"8f87be25eff847f68d66443af8fc75b0f6a9e2ca5ad8bcc32120298a0f60b5b9","sizeBytes":21199275,"version":"3.42.0","versionCode":241}

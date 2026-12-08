@@ -1,0 +1,93 @@
+# GhostIDE Build Queue — approved by Ryan Dec 7-8, 2026 ("Ok build everything")
+
+Rules for every build: full gate chain (feature harness, prior harnesses green,
+Python suite, DOM-stub gate, check_versions, APK verify: signer
+8ea8684a…, permissions unchanged unless the build's brief says otherwise),
+GitHub push both repos with read-back EMPTY, build stays LOCAL (no release,
+no downloads publishing, no store), direct install link to Ryan per build.
+Parent verifies each builder report item-by-item before relaying.
+
+## Done
+- v3.28.0 Large File Mode (200K+ lean editor, runtime guards, status chip)
+- v3.29.0 In-app update download + SHA-256/size verified install (permissions 7→8: REQUEST_INSTALL_PACKAGES)
+- v3.30.0 Android UX pass (keyboard/cursor visibility, compact chrome, split minimums, touch targets)
+- v3.31.0 Mega-file viewer (2MB+, /api/file/chunk on both servers, read-only chunked viewer)
+- v3.32.0 Conflict-safe LAN sync (hash plan, per-file conflict resolution, sync manifest)
+- v3.33.0 Built-in formatter (phone format-on-save: JSON/JS/CSS/HTML + basic Python)
+- v3.34.0 Cold start + bundle/APK diet (lazy-load language packs and rare panels)
+- v3.35.0 Android platform pass (Material You themed icon, edge-to-edge, predictive back)
+- v3.36.0 On-device JavaScript run
+- v3.37.0 Home-screen shortcuts + widget (recent projects, model status)
+- v3.38.0 Background completion alerts (agent runs, model downloads)
+- v3.39.0 Mid-chat model switching (keep chat + project context)
+- v3.40.0 TalkBack / accessibility audit + fixes (measured AA contrast fixes, full label sweep, panel focus keeper, live-region announcements, row keyboard access, phone touch remainder; ACCESSIBILITY.md records the audit — no real TalkBack device session run, not claimed)
+- v3.41.0 Java-side crash catcher (GhostApp Application class + pure CrashLog: uncaught Java exceptions written to files/last_crash.txt, chained to the system handler; next launch shows a native crash screen — Share / Copy / Dismiss — claiming the report on display so it can never loop; nothing transmitted automatically; native .so faults honestly out of reach; CrTest 25/25 JVM, crash harness 22/22, run-all 164/166)
+- v3.42.0 Dependency health check (Tools panel scans root package.json / requirements.txt / Pipfile / pyproject.toml against the bundled offline snapshot web/dep-snapshot.json — dated 2026-12-08, 27 hand-compiled entries; three honest states only: flagged with the entry's note / unpinned hygiene / "no snapshot entry; not checked against live data"; conflicting-constraint duplicates reported; copyable plain-text report; report-only, no manifest edits, no network in the scan path; dephealth harness 20/20, run-all 165/167)
+
+## In flight
+(none)
+
+## Wave 1 (approved Dec 7) — COMPLETE (v3.28.0–v3.40.0)
+
+## Wave 2
+- v3.43.0 External keyboard + mouse / DeX pass
+- v3.44.0 Foldable / tablet tri-pane layout
+- v3.45.0 Theme importer (VS Code themes) + font picker (bundled coding fonts)
+- v3.46.0 Plugin gallery (curated, one-tap install/remove)
+- v3.47.0 Dev utilities pack (regex tester, JWT decoder, base64/URL, color/contrast, JSON→types)
+- v3.48.0 Vision in chat (image attach + opt-in VL model in the model store)
+
+## Wave 3
+- v3.49.0 Release wizard (bump, changelog from git log, tag, build kick)
+- v3.50.0 Ship-readiness audit (tests/README/license/secrets/version pins, graded fix list)
+- v3.51.0 SSH remote workspaces (SFTP edit-as-local)
+- v3.52.0 Agent checkpoints (auto whole-tree snapshot per run, one-tap restore)
+- v3.53.0 Structural (AST) search
+- v3.54.0 Code health scan (complexity, dead code, duplication)
+- v3.55.0 Scheduled encrypted backups (auto, on-charge option, restore drill reminder)
+- v3.56.0 Coding streaks + session digest
+
+## Wave 4
+- v3.57.0 Visual merge-conflict editor (three-pane)
+- v3.58.0 Git time machine (visual reflog, undo git ops)
+- v3.59.0 Live-reload web preview + QR for a second device
+- v3.60.0 Visual regression snapshots (page screenshot diff)
+- v3.61.0 PWA converter for existing web projects
+- v3.62.0 Multi-root workspaces + global search across projects
+- v3.63.0 Rubber-duck voice mode (full voice loop)
+- v3.64.0 Demo maker (record run/preview to clip/GIF)
+
+## Wave 5
+- v3.65.0 Global activity timeline with rollback (unified undo)
+- v3.66.0 Smart project switcher (fuzzy, recency, pins)
+- v3.67.0 Ambient AI commit messages (draft from staged diff while typing)
+- v3.68.0 Battery-saver generation profile (single toggle)
+- v3.69.0 Export chat/agent session as a self-contained HTML page
+- v3.70.0 Template gallery (living, from the studio repo, no app update needed)
+- v3.71.0 Workspace health glance (per project: tests, git, biggest files, last backup)
+- v3.72.0 Phone gestures (two-finger tap undo, three-finger tap redo, configurable)
+
+## Wave 6
+- v3.73.0 Full Agent Seatbelt enforcement for agent mode (ECO E20 capstone)
+- v3.74.0 Model compare panel (two models, one question, keep the better)
+- v3.75.0 Custom slash commands (per project)
+- v3.76.0 Notebook mode (Python cells with inline output)
+- v3.77.0 Prompt library (per project, searchable)
+- v3.78.0 Offline dependency docs (docs for installed packages)
+- v3.79.0 App lock (PIN/biometric)
+- v3.80.0 Handoff capsules (export/import session, phone ↔ desktop)
+
+## Wave 7
+- v3.81.0 Cold review packet (one-tap diff + context export for outside AI review)
+- v3.82.0 Branch-per-agent-task isolation (auto branch, merge/discard on finish)
+- v3.83.0 Stack-trace intake (clipboard/share → find in project + error memory)
+- v3.84.0 Auto architecture diagram (Mermaid from symbol index, Docs mode)
+- v3.85.0 Code archaeology ("why is this here?" narrative per block)
+- v3.86.0 Quick-capture scratchpad (share sheet + voice inbox, triage later)
+- v3.87.0 Haptics + sound micro-design (with off switch)
+- v3.88.0 Presentation mode (cast/mirror editor, oversized text, tap-to-advance)
+
+## Still Ryan-gated (NOT in this queue)
+- Publishing any build (downloads site / GitHub release) — per-build or stacked, his call
+- Play Store launch (G19: $25 + government ID, his paperwork)
+- BYO cloud API key (D10) — his brand decision ("no cloud, no API key" is the pitch)

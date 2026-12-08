@@ -664,6 +664,534 @@ try { window.__ghostSyncSafe = { syncHashMap, syncPlan,
 catch (e) {}
 /*@@SYNCSAFE-END@@*/
 
+/*@@DEPHEALTH@@*/
+/* v3.42.0 Dependency health check.
+   A Tools panel that reads the project's own
+   manifests (package.json, requirements.txt,
+   Pipfile, pyproject.toml) and compares the version
+   each dependency is pinned to - or starts from,
+   for a ranged constraint - against a small
+   bundled snapshot of well-known compromised,
+   sabotaged, yanked and critical-vulnerability
+   versions (web/dep-snapshot.json, dated, a curated
+   starter set). The scan is fully offline: this
+   block is pure and performs no I/O at all; the
+   glue fetches only same-origin local files (the
+   manifests through /api/files + /api/file, the
+   snapshot as a static asset) and hands the texts
+   in. Three honest states per dependency, and no
+   others: "flagged" (the checked version hits a
+   snapshot entry - the entry's note says why),
+   "unpinned" (no version constraint at all - a
+   hygiene note, not a verdict), and "unchecked"
+   (no snapshot entry; the panel says "no snapshot
+   entry; not checked against live data"). The
+   words for a clean bill of health do not exist in
+   this block on purpose: with no live data, the
+   scan cannot know a dependency is current or
+   problem-free, and it never claims otherwise.
+   Report only: nothing here edits a manifest. */
+const DEP_MANIFESTS = ["package.json",
+  "requirements.txt", "Pipfile", "pyproject.toml"];
+/* PEP 503: pypi names compare with - _ . folded. */
+function depNormName(eco, name) {
+  let n = String(name == null ? "" : name)
+    .trim().toLowerCase();
+  if (eco === "pypi") n = n.replace(/[-_.]+/g, "-");
+  return n;
+}
+/* Numeric dotted versions only: a leading v and
+   any +build / -prerelease suffix are ignored, so
+   1.2.3-beta compares as 1.2.3. A part with no
+   leading digits makes the whole thing null. */
+function depParseVersion(s) {
+  if (s == null) return null;
+  let t = String(s).trim().replace(/^[vV]/, "");
+  t = t.split("+")[0].split("-")[0];
+  if (!t) return null;
+  const out = [];
+  for (const p of t.split(".")) {
+    const m = /^(\d+)/.exec(p);
+    if (!m) return null;
+    out.push(parseInt(m[1], 10));
+  }
+  return out.length ? out : null;
+}
+function depCmpVer(a, b) {
+  const n = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < n; i++) {
+    const x = a[i] || 0, y = b[i] || 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+/* One snapshot clause: an exact version, a range
+   clause (<, <=, >, >=), or "*" (every version). */
+function depClauseHit(ver, clause) {
+  const c = String(clause).trim();
+  if (c === "*") return true;
+  let op = "", rest = c;
+  for (const o of ["<=", ">=", "<", ">", "="]) {
+    if (c.startsWith(o)) {
+      op = o; rest = c.slice(o.length); break;
+    }
+  }
+  const cv = depParseVersion(rest);
+  if (!cv || !ver) return false;
+  const cmp = depCmpVer(ver, cv);
+  if (op === "<") return cmp < 0;
+  if (op === "<=") return cmp <= 0;
+  if (op === ">") return cmp > 0;
+  if (op === ">=") return cmp >= 0;
+  return cmp === 0;
+}
+/* Does the checked version (null when the
+   constraint pins nothing) hit a snapshot entry's
+   bad spec? "*" entries hit even with no version:
+   for those, the name itself is the problem. */
+function depBadHit(verStr, badSpec) {
+  const ver = verStr ? depParseVersion(verStr)
+    : null;
+  for (const cl of String(badSpec || "").split(",")) {
+    const c = cl.trim();
+    if (!c) continue;
+    if (c === "*") return true;
+    if (!ver) continue;
+    if (depClauseHit(ver, c)) return true;
+  }
+  return false;
+}
+/* npm constraint -> {raw, kind, check}. kind:
+   exact (check = the pinned version), range
+   (check = the lowest version the range allows:
+   ^, ~, >=, x-ranges, hyphen ranges), floating
+   (*, latest, empty - nothing pinned), external
+   (file:/git:/link: - not a registry version),
+   other (unrecognised - checked against nothing). */
+function depNpmConstraint(rawIn) {
+  const raw = String(rawIn == null ? "" : rawIn)
+    .trim();
+  const out = { raw, kind: "other", check: null };
+  if (!raw || raw === "*" || raw === "latest" ||
+      raw === "x" || raw === "X") {
+    out.kind = "floating"; return out;
+  }
+  if (/^(file|link|git|git\+|http|https|portal|workspace):/
+      .test(raw) || raw.startsWith(".") ||
+      raw.startsWith("/")) {
+    out.kind = "external"; return out;
+  }
+  const m = /(\d+(?:\.\d+)?\.(?:x|X|\*)|\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)/
+    .exec(raw);
+  if (!m) return out;
+  let tok = m[1];
+  let wild = false;
+  if (/(?:x|X|\*)/.test(tok)) {
+    wild = true;
+    tok = tok.split(".").map((p) =>
+      /^\d+$/.test(p) ? p : "0").join(".");
+  }
+  out.check = tok;
+  out.kind = (!wild && (raw === m[1] ||
+    raw === "v" + m[1])) ? "exact" : "range";
+  return out;
+}
+/* pip-style spec (the part after the name) ->
+   {raw, kind, check}. Handles == (incl. the .*
+   prefix form), ~=, >=, >, comma clause sets, the
+   "@ url" direct-reference form, and the empty
+   spec (floating). */
+function depPipConstraint(specIn) {
+  const raw = String(specIn == null ? "" : specIn)
+    .trim();
+  const out = { raw, kind: "other", check: null };
+  if (!raw || raw === "*" || raw === "x" ||
+      raw === "X" || raw === "latest") {
+    out.kind = "floating"; return out;
+  }
+  if (raw.startsWith("@")) {
+    out.kind = "external"; return out;
+  }
+  const clauses = raw.split(",").map((s) =>
+    s.trim()).filter(Boolean);
+  let min = null, exact = null, bound = null;
+  for (const cl of clauses) {
+    const m = /^(===|==|~=|>=|<=|>|<|!=)\s*([^\s,]+)$/
+      .exec(cl);
+    if (!m) continue;
+    const op = m[1], v = m[2];
+    if (op === "==" || op === "===") {
+      if (v.includes("*")) {
+        if (!min) min = v.replace(/\.\*$/, "");
+      } else exact = v;
+    } else if (op === "~=" || op === ">=" ||
+        op === ">") {
+      if (!min) min = v;
+    } else if (op === "<" || op === "<=") {
+      if (!bound) bound = v;
+    }
+  }
+  if (exact && clauses.length === 1) {
+    out.kind = "exact"; out.check = exact;
+  } else if (exact) {
+    out.kind = "range"; out.check = exact;
+  } else if (min) {
+    out.kind = "range"; out.check = min;
+  } else if (bound) {
+    /* An upper-bound-only constraint (<5.3) is
+       checked at its bound: every version it
+       allows sits below the bound, so a bound
+       inside a snapshot range means every
+       installable version is in that range. */
+    out.kind = "range"; out.check = bound;
+  }
+  return out;
+}
+/* One requirements-style line -> {name,
+   constraint} or null (blank, comment, option
+   line, bare URL, VCS line). Shared by
+   requirements.txt and pyproject dependency
+   strings: comments, environment markers and
+   extras are stripped; option lines (-r, -e,
+   --index-url ...) and URL/path lines are not
+   dependencies and are skipped. */
+function depPipLine(lineIn) {
+  let line = String(lineIn == null ? "" : lineIn)
+    .trim();
+  if (!line || line.startsWith("#")) return null;
+  const hash = line.search(/\s#/);
+  if (hash >= 0) line = line.slice(0, hash).trim();
+  if (!line || line.startsWith("-")) return null;
+  const semi = line.indexOf(";");
+  if (semi >= 0) line = line.slice(0, semi).trim();
+  if (!line) return null;
+  const m = /^([A-Za-z0-9._-]+)(\[[^\]]*\])?\s*(.*)$/
+    .exec(line);
+  if (!m) return null;
+  const rest = (m[3] || "").trim();
+  if (/:\/\//.test(line) && !rest.startsWith("@"))
+    return null;
+  return { name: m[1],
+    constraint: depPipConstraint(rest) };
+}
+function depParsePackageJson(text) {
+  let obj;
+  try { obj = JSON.parse(text); }
+  catch (e) {
+    return { deps: [],
+      error: "JSON parse failed: " + e.message };
+  }
+  const deps = [];
+  for (const sec of ["dependencies",
+      "devDependencies"]) {
+    const bag = obj && obj[sec];
+    if (!bag || typeof bag !== "object") continue;
+    for (const name of Object.keys(bag)) {
+      deps.push({ name, eco: "npm", section: sec,
+        constraint: depNpmConstraint(bag[name]) });
+    }
+  }
+  return { deps, error: null };
+}
+function depParseRequirements(text) {
+  const deps = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    const d = depPipLine(line);
+    if (d) deps.push({ name: d.name, eco: "pypi",
+      section: "", constraint: d.constraint });
+  }
+  return { deps, error: null };
+}
+/* Pipfile: the [packages] and [dev-packages]
+   tables only, name = "spec" lines (an inline
+   table's version = "..." is honoured). */
+function depParsePipfile(text) {
+  const deps = [];
+  let section = "";
+  for (const rawLine of String(text)
+      .split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const sm = /^\[([^\]]+)\]$/.exec(line);
+    if (sm) { section = sm[1].trim(); continue; }
+    if (section !== "packages" &&
+        section !== "dev-packages") continue;
+    const m = /^"?([A-Za-z0-9._-]+)"?\s*=\s*(.+)$/
+      .exec(line);
+    if (!m) continue;
+    const v = m[2].trim();
+    const vm = /version\s*=\s*"([^"]*)"/.exec(v);
+    const spec = vm ? vm[1]
+      : v.replace(/^"|"$/g, "");
+    deps.push({ name: m[1], eco: "pypi", section,
+      constraint: depPipConstraint(spec) });
+  }
+  return { deps, error: null };
+}
+/* pyproject.toml, a deliberately small reader:
+   the PEP 621 [project] dependencies array
+   (quoted strings, parsed as requirement lines)
+   and the poetry tables [tool.poetry.dependencies]
+   / [tool.poetry.dev-dependencies] (name = "spec"
+   or an inline table's version; poetry's python
+   line is the interpreter constraint, not a
+   dependency, and is skipped). Anything outside
+   those shapes is not read - stated in
+   KNOWN_ISSUES.md. */
+function depParsePyproject(text) {
+  const deps = [];
+  const lines = String(text).split(/\r?\n/);
+  let section = "";
+  let i = 0;
+  const pushSpec = (specStr, sec) => {
+    const d = depPipLine(specStr);
+    if (d) deps.push({ name: d.name, eco: "pypi",
+      section: sec, constraint: d.constraint });
+  };
+  while (i < lines.length) {
+    const line = lines[i].trim(); i++;
+    const sm = /^\[([^\]]+)\]$/.exec(line);
+    if (sm) { section = sm[1].trim(); continue; }
+    if (section === "project" &&
+        /^dependencies\s*=\s*\[/.test(line)) {
+      let buf = line.slice(line.indexOf("[") + 1);
+      while (!buf.includes("]") && i < lines.length)
+        buf += "\n" + lines[i++];
+      const end = buf.indexOf("]");
+      if (end >= 0) buf = buf.slice(0, end);
+      for (const q of buf.matchAll(
+          /"([^"]*)"|'([^']*)'/g))
+        pushSpec(q[1] || q[2], "project");
+      continue;
+    }
+    if (section === "tool.poetry.dependencies" ||
+        section ===
+          "tool.poetry.dev-dependencies") {
+      const m = /^"?([A-Za-z0-9._-]+)"?\s*=\s*(.+)$/
+        .exec(line);
+      if (!m) continue;
+      if (depNormName("pypi", m[1]) === "python")
+        continue;
+      const v = m[2].trim();
+      const vm = /version\s*=\s*"([^"]*)"/.exec(v);
+      let spec = vm ? vm[1]
+        : v.replace(/^"|"$/g, "");
+      spec = spec.replace(/^[~^]\s*/, ">=");
+      if (!/^(==|>=|<=|>|<|~=)/.test(spec) &&
+          depParseVersion(spec))
+        spec = "==" + spec;
+      deps.push({ name: m[1], eco: "pypi", section,
+        constraint: depPipConstraint(spec) });
+    }
+  }
+  return { deps, error: null };
+}
+const DEP_PARSERS = {
+  "package.json": depParsePackageJson,
+  "requirements.txt": depParseRequirements,
+  "Pipfile": depParsePipfile,
+  "pyproject.toml": depParsePyproject };
+/* files: [{file, text}] for the manifests that
+   exist; snapshot: the parsed dep-snapshot.json.
+   A dependency whose name appears with two or
+   more different constraints (across sections or
+   manifests of the same ecosystem) is reported as
+   a conflicting entry, separately from its
+   per-manifest state. */
+function depScanProject(files, snapshot) {
+  const entries = (snapshot && snapshot.entries)
+    || [];
+  const byKey = new Map();
+  for (const e of entries)
+    byKey.set(e.ecosystem + ":" +
+      depNormName(e.ecosystem, e.name), e);
+  const scan = {
+    snapshotDate: (snapshot &&
+      snapshot.snapshotDate) || "unknown",
+    snapshotEntries: entries.length,
+    manifests: [], conflicts: [],
+    counts: { total: 0, flagged: 0, unpinned: 0,
+      unchecked: 0, conflicts: 0 } };
+  const groups = new Map();
+  for (const f of files || []) {
+    const parser = DEP_PARSERS[f.file];
+    if (!parser) continue;
+    const parsed = parser(String(
+      f.text == null ? "" : f.text));
+    const man = { file: f.file,
+      error: parsed.error || null, deps: [] };
+    for (const d of parsed.deps || []) {
+      const dep = { name: d.name, eco: d.eco,
+        file: f.file, section: d.section || "",
+        constraint: d.constraint.raw,
+        kind: d.constraint.kind,
+        check: d.constraint.check,
+        state: "unchecked", entry: null };
+      const entry = byKey.get(d.eco + ":" +
+        depNormName(d.eco, d.name));
+      if (entry && depBadHit(d.constraint.check,
+          entry.bad)) {
+        dep.state = "flagged"; dep.entry = entry;
+      } else if (d.constraint.kind === "floating") {
+        dep.state = "unpinned";
+      }
+      man.deps.push(dep);
+      scan.counts.total++;
+      scan.counts[dep.state]++;
+      const key = d.eco + ":" +
+        depNormName(d.eco, d.name);
+      if (!groups.has(key)) groups.set(key,
+        { eco: d.eco, name: d.name,
+          constraints: new Set(),
+          files: new Set() });
+      const g = groups.get(key);
+      g.constraints.add(d.constraint.raw);
+      g.files.add(f.file);
+    }
+    scan.manifests.push(man);
+  }
+  for (const g of groups.values()) {
+    if (g.constraints.size > 1)
+      scan.conflicts.push({ eco: g.eco,
+        name: g.name,
+        constraints: [...g.constraints],
+        files: [...g.files] });
+  }
+  scan.counts.conflicts = scan.conflicts.length;
+  return scan;
+}
+function depScanHeaderText(scan) {
+  return "Offline snapshot dated " +
+    scan.snapshotDate + " - " +
+    scan.snapshotEntries +
+    " entries, a curated starter set, not a " +
+    "live feed. The scan reads only this " +
+    "project's manifests and that snapshot: " +
+    "nothing is looked up online and no file " +
+    "is changed.";
+}
+function depRowText(dep) {
+  const c = dep.constraint
+    ? " " + dep.constraint : "";
+  if (dep.state === "flagged")
+    return "⚠ " + dep.name + c +
+      " - in the offline snapshot (" +
+      dep.entry.kind + ") - tap for the note";
+  if (dep.state === "unpinned")
+    return "• " + dep.name +
+      " - no version pinned (hygiene note)";
+  return "• " + dep.name + c +
+    " - no snapshot entry; not checked " +
+    "against live data";
+}
+function depDetailText(dep, snapshotDate) {
+  const lines = [
+    dep.name + " (" + dep.eco + ")",
+    "Declared: " +
+      (dep.constraint || "(no constraint)") +
+      (dep.section ? "  [" + dep.section + "]"
+        : ""),
+    "From: " + dep.file];
+  if (dep.state === "flagged" && dep.entry) {
+    lines.push("Snapshot entry: " +
+      dep.entry.kind + " - versions " +
+      dep.entry.bad + " (" + dep.entry.ref + ")");
+    lines.push(dep.entry.note);
+  } else if (dep.state === "unpinned") {
+    lines.push("No version is pinned for this " +
+      "dependency. That is a hygiene note, not " +
+      "a finding: an unpinned dependency resolves " +
+      "to whatever the registry serves at " +
+      "install time.");
+  } else {
+    lines.push("No entry in the offline " +
+      "snapshot mentions this dependency. The " +
+      "snapshot is a small starter set, so this " +
+      "means only that - it is not a finding " +
+      "either way.");
+  }
+  lines.push("Compared against the bundled " +
+    "snapshot dated " + snapshotDate +
+    ", on this device, with no lookup online.");
+  return lines.join("\n");
+}
+/* The shareable plain-text report. Same words
+   as the panel: states, counts and the snapshot
+   notes - and no verdict the data cannot back. */
+function depReportText(scan, project, dateStr) {
+  const lines = [
+    "Dependency health report",
+    "Project: " + (project || "this project"),
+    "Date: " + dateStr,
+    "Offline snapshot dated " +
+      scan.snapshotDate + " (" +
+      scan.snapshotEntries +
+      " entries) - a curated starter set, " +
+      "not a live feed.",
+    "Checked on this device against that " +
+      "snapshot only. Nothing was looked up " +
+      "online, and no manifest was changed.",
+    ""];
+  if (!scan.manifests.length) {
+    lines.push("No dependency manifests found " +
+      "at the workspace root (looked for " +
+      DEP_MANIFESTS.join(", ") + ").");
+  }
+  for (const man of scan.manifests) {
+    lines.push(man.file);
+    if (man.error) {
+      lines.push("  Could not parse this file: " +
+        man.error + " - skipped.");
+      continue;
+    }
+    if (!man.deps.length) {
+      lines.push("  No dependencies declared.");
+      continue;
+    }
+    for (const dep of man.deps) {
+      const c = dep.constraint
+        ? " " + dep.constraint : "";
+      if (dep.state === "flagged")
+        lines.push("  [FLAGGED] " + dep.name + c +
+          " - " + dep.entry.kind + ": " +
+          dep.entry.note + " (" +
+          dep.entry.ref + ")");
+      else if (dep.state === "unpinned")
+        lines.push("  [UNPINNED] " + dep.name +
+          " - no version pinned (hygiene note)");
+      else
+        lines.push("  [NO ENTRY] " + dep.name + c +
+          " - no snapshot entry; not checked " +
+          "against live data");
+    }
+  }
+  if (scan.conflicts.length) {
+    lines.push("", "Conflicting entries");
+    for (const cf of scan.conflicts)
+      lines.push("  " + cf.name + ": " +
+        cf.constraints.map((x) => '"' + x + '"')
+          .join(" vs ") + " (" +
+        cf.files.join(", ") + ")");
+  }
+  lines.push("",
+    "Summary: " + scan.counts.total +
+    " dependencies - " + scan.counts.flagged +
+    " in the snapshot, " + scan.counts.unpinned +
+    " unpinned, " + scan.counts.unchecked +
+    " with no snapshot entry, " +
+    scan.counts.conflicts + " conflicting.");
+  return lines.join("\n");
+}
+try { window.__ghostDepHealth = {
+  DEP_MANIFESTS, depNormName, depParseVersion,
+  depCmpVer, depBadHit, depNpmConstraint,
+  depPipConstraint, depPipLine,
+  depParsePackageJson, depParseRequirements,
+  depParsePipfile, depParsePyproject,
+  depScanProject, depScanHeaderText, depRowText,
+  depDetailText, depReportText }; }
+catch (e) {}
+/*@@DEPHEALTH-END@@*/
+
 /*@@JSRUN@@*/
 /* v3.36.0 On-device JavaScript run.
    JavaScript used to run only on the desktop (node);
@@ -10877,6 +11405,7 @@ const I18N = {
   toolTemplates: { en: "New project from template", es: "Nuevo proyecto desde plantilla" },
   toolPair: { en: "Pair mode", es: "Modo en pareja" },
   toolSync: { en: "LAN sync", es: "Sincronización LAN" },
+  toolDepHealth: { en: "Dependency health", es: "Salud de dependencias" },
   toolBackup: { en: "Encrypted backup", es: "Copia de seguridad cifrada" },
   toolApi: { en: "API client", es: "Cliente API" },
   toolDocs: { en: "Export docs site", es: "Exportar sitio de documentación" },
@@ -14352,6 +14881,7 @@ const COMMANDS = [
   { title: "New project from template", run: () => $("toolTemplates").click() },
   { title: "Pair mode", run: () => $("toolPair").click() },
   { title: "LAN sync", run: () => $("toolSync").click() },
+  { title: "Dependency health", run: () => $("toolDepHealth").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
   { title: "Context lab", run: () => $("toolContext").click() },
   { title: "Reference docs", run: () => $("toolRefdocs").click() },
@@ -24709,6 +25239,142 @@ async function syncExecute() {
   openSync();
 }
 $("toolSync").onclick = openSync;
+
+/* v3.42.0 Dependency health glue. Every read is
+   same-origin and local: the root manifests come
+   through the /api/files + /api/file pair the
+   editor itself uses, and the snapshot is the
+   static dep-snapshot.json asset bundled next to
+   changelog.json. The @@DEPHEALTH@@ block does
+   the parsing and the verdicts; this glue only
+   fetches texts and renders rows. No manifest is
+   ever written - the panel reports, it does not
+   fix. */
+let depSnapshotCache = null;
+async function depLoadSnapshot() {
+  if (depSnapshotCache) return depSnapshotCache;
+  const r = await fetch("dep-snapshot.json");
+  depSnapshotCache = await r.json();
+  return depSnapshotCache;
+}
+function depHeadRow(box, text) {
+  const d = document.createElement("div");
+  d.className = "dim";
+  d.textContent = text;
+  box.appendChild(d);
+  return d;
+}
+function depProjectName() {
+  const t = ($("wsPath") && $("wsPath").title) || "";
+  const parts = t.split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1]
+    : "this project";
+}
+async function openDepHealth() {
+  hideTools();
+  $("todoTitle").textContent = "Dependency health";
+  const box = $("todoResults");
+  box.textContent = "";
+  $("todoPanel").classList.remove("hidden");
+  depHeadRow(box, "Reading this project's " +
+    "manifests…");
+  try {
+    const snap = await depLoadSnapshot();
+    const lr = await fetch("/api/files");
+    const ld = await lr.json();
+    const root = (ld.files || []).filter((f) =>
+      f.type === "file" &&
+      DEP_MANIFESTS.indexOf(f.path) >= 0);
+    const files = [];
+    for (const f of root) {
+      const r = await fetch("/api/file?path=" +
+        encodeURIComponent(f.path));
+      const d = await r.json();
+      if (d.error) throw new Error(d.error);
+      files.push({ file: f.path,
+        text: d.content || "" });
+    }
+    depRenderScan(box, depScanProject(files, snap));
+  } catch (e) {
+    box.textContent = "";
+    depHeadRow(box, "The scan could not run: " +
+      e.message);
+  }
+}
+function depRenderScan(box, scan) {
+  box.textContent = "";
+  depHeadRow(box, depScanHeaderText(scan));
+  if (!scan.manifests.length) {
+    depHeadRow(box, "No dependency manifests " +
+      "found at the workspace root (looked for " +
+      DEP_MANIFESTS.join(", ") +
+      "). Nothing to scan.");
+    return;
+  }
+  syncRow(box, "📋 Copy report",
+    () => depCopyReport(scan));
+  for (const man of scan.manifests) {
+    depHeadRow(box, man.file);
+    if (man.error) {
+      depHeadRow(box, "Could not parse " +
+        man.file + ": " + man.error +
+        " - this file was skipped; the rest " +
+        "of the scan stands.");
+      continue;
+    }
+    if (!man.deps.length) {
+      depHeadRow(box, "No dependencies declared.");
+      continue;
+    }
+    for (const dep of man.deps) {
+      syncRow(box, depRowText(dep),
+        dep.state === "flagged"
+          ? () => depShowDetail(box, scan, dep)
+          : null);
+    }
+  }
+  if (scan.conflicts.length) {
+    depHeadRow(box, "Conflicting entries");
+    for (const cf of scan.conflicts)
+      depHeadRow(box, cf.name + ": " +
+        cf.constraints.map((x) => '"' + x + '"')
+          .join(" vs ") + " (" +
+        cf.files.join(", ") + ")");
+  }
+  depHeadRow(box, "Summary: " + scan.counts.total +
+    " dependencies - " + scan.counts.flagged +
+    " in the snapshot, " + scan.counts.unpinned +
+    " unpinned, " + scan.counts.unchecked +
+    " with no snapshot entry, " +
+    scan.counts.conflicts + " conflicting.");
+}
+function depShowDetail(box, scan, dep) {
+  box.textContent = "";
+  const pre = document.createElement("pre");
+  pre.textContent = depDetailText(dep,
+    scan.snapshotDate);
+  box.appendChild(pre);
+  syncRow(box, "← Back to the scan",
+    () => depRenderScan(box, scan));
+}
+async function depCopyReport(scan) {
+  const text = depReportText(scan,
+    depProjectName(),
+    new Date().toISOString().slice(0, 10));
+  try {
+    await navigator.clipboard.writeText(text);
+    alert("Report copied.");
+  } catch (e) {
+    const box = $("todoResults");
+    box.textContent = "";
+    const pre = document.createElement("pre");
+    pre.textContent = text;
+    box.appendChild(pre);
+    syncRow(box, "← Back to the scan",
+      () => depRenderScan(box, scan));
+  }
+}
+$("toolDepHealth").onclick = openDepHealth;
 
 /* ---------------- Roadmap G17: encrypted backup ----------------
    Off by default - nothing happens until you create one.

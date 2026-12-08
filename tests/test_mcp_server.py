@@ -429,7 +429,7 @@ class TestMcpServerE2E(unittest.TestCase):
                     "web": {"url": httpfx.url}}}))
             port = self.start_server(ws)
             st, health = call(port, "GET", "/api/health")
-            self.assertEqual(health["version"], "3.41.0")
+            self.assertEqual(health["version"], "3.42.0")
             self.assertTrue(health["trusted"])
 
             # Tools carry annotations + policy defaults.

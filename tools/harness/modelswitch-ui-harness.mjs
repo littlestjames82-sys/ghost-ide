@@ -123,13 +123,13 @@ ck("MODELSWITCH phone: /api/model/switch lists " +
    ideServer.includes('putString("loadMarker",') &&
    !ideServer.includes("models from the app menu"));
 ck("MODELSWITCH versions: manifest + both servers " +
-   "at 3.41.0 / 240, permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.41.0"') &&
-   manifestXml.includes('android:versionCode="240"') &&
+   "at 3.42.0 / 241, permissions still exactly 8",
+   manifestXml.includes('android:versionName="3.42.0"') &&
+   manifestXml.includes('android:versionCode="241"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.41.0"') &&
+   serverPy.includes('APP_VERSION = "3.42.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.41.0";'));
+     'static final String VERSION = "3.42.0";'));
 ck("MODELSWITCH census: no new routes on either " +
    "server (206 desktop / 142 Java)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 206 &&
