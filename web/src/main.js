@@ -217,6 +217,10 @@ class BpMarker extends GutterMarker {
     const s = document.createElement("span");
     s.className = "bpDot";
     s.textContent = "●";
+    /* v3.40.0 a11y: decorative editor-gutter marker;
+       the breakpoint state is managed through the
+       debug panel, not this dot. */
+    s.setAttribute("aria-hidden", "true");
     return s;
   }
 }
@@ -1774,10 +1778,27 @@ function renderTabs() {
       }
       if (p !== currentFile) { stashTab(); activateTab(p); }
     };
+    /* v3.40.0 a11y: the tab name was mouse-only - a
+       span with a click handler. It is now focusable
+       and Enter/Space activates it, with a name a
+       screen reader can say (the full path, plus the
+       unsaved marker in words). */
+    name.setAttribute("tabindex", "0");
+    name.setAttribute("role", "button");
+    name.setAttribute("aria-label",
+      "Open tab " + p + (isDirty ? " (unsaved changes)" : ""));
+    name.onkeydown = (e) => {
+      if (a11yKeyActivates(e.key)) {
+        e.preventDefault();
+        name.click();
+      }
+    };
     const x = document.createElement("button");
     x.className = "tabClose";
     x.textContent = "✕";
     x.title = "Close tab";
+    x.setAttribute("aria-label",
+      "Close tab " + p.split("/").pop());
     x.onclick = (e) => { e.stopPropagation(); closeTab(p); };
     t.appendChild(name);
     t.appendChild(x);
@@ -4351,10 +4372,20 @@ catch (e) {}
 const ACCENTS = {
   green:  { base: "#2c6e49", hi: "#35855a" },
   violet: { base: "#6716f3", hi: "#7d3bff" },
-  blue:   { base: "#2563eb", hi: "#3b82f6" },
-  amber:  { base: "#b45309", hi: "#d97706" },
-  rose:   { base: "#be2f4a", hi: "#e0445f" },
-  teal:   { base: "#0f766e", hi: "#14b8a6" },
+  /* v3.40.0 a11y: the blue / amber / rose / teal hi
+     values failed WCAG AA for the white text that
+     sits on a primary button's hover state (3.68 /
+     3.19 / 4.07 / 2.49 against 4.5:1) and the hi also
+     draws the focus outline. Rebalanced one step
+     darker, same hues: blue #3370e8 (4.54), amber
+     #b45e07 (4.62), rose #cf3752 (4.86), teal
+     #0b7c6f (5.09); each still measures 3.4:1 or
+     better against the app background for the focus
+     indicator. Green and violet already passed. */
+  blue:   { base: "#2563eb", hi: "#3370e8" },
+  amber:  { base: "#b45309", hi: "#b45e07" },
+  rose:   { base: "#be2f4a", hi: "#cf3752" },
+  teal:   { base: "#0f766e", hi: "#0b7c6f" },
 };
 function accentPair(name) {
   return ACCENTS[name] || ACCENTS.green;
@@ -5482,6 +5513,13 @@ async function sendChat() {
         "(git diff vs HEAD):\n" + snip;
     } catch (e) {}
   }
+  /* v3.40.0 a11y: the chat log is a polite live
+     region, and the loop below rewrites the streaming
+     message's text on every token - left live, a
+     screen reader gets fed the reply token by token.
+     Mute the region for the duration of the stream;
+     the completion announcement below speaks once. */
+  $("chatLog").setAttribute("aria-live", "off");
   try {
     const r = await fetch("/api/chat", {
       method: "POST",
@@ -5548,6 +5586,12 @@ async function sendChat() {
   saveHistory();
   notifyDone("Ghost answered", "Your chat reply is ready.",
     chatT0);
+  /* v3.40.0 a11y: unmute the chat log and speak the
+     completion once (the announcer, not the log, so
+     the whole reply is not read back). */
+  $("chatLog").setAttribute("aria-live", "polite");
+  a11yAnnounce("Ghost answered. Your chat reply " +
+    "is ready.");
 }
 
 let chatAbort = null;
@@ -13723,6 +13767,9 @@ function renderSnips() {
     };
     const del = document.createElement("button");
     del.textContent = "✕";
+    /* v3.40.0 a11y: icon-only button gets a name. */
+    del.setAttribute("aria-label", "Delete this snippet");
+    del.title = "Delete this snippet";
     del.onclick = () => {
       snippets.splice(i, 1);
       persistSnippets();
@@ -15284,6 +15331,12 @@ function agentPillShow(label) {
 function agentPillStep(text) {
   const t = $("agentPillTxt");
   if (t && agentRunning) t.textContent = text;
+  /* v3.40.0 a11y: per-step text also reaches the
+     announcer's throttled progress channel - a
+     screen-reader user hears the run is moving,
+     at most once per A11Y_PROGRESS_MIN_MS, never
+     step by step. */
+  if (agentRunning) a11yProgress(text);
 }
 function agentPillHide() {
   const pill = $("agentPill");
@@ -20101,9 +20154,16 @@ function renderTestResults(d, scope) {
     el.textContent = d.error;
     box.appendChild(el);
     $("todoTitle").textContent = "Tests";
+    /* v3.40.0 a11y: test outcomes are announced -
+       before this pass they only ever changed text
+       inside a panel a screen reader was not told
+       about. */
+    a11yAnnounce("Tests could not run: " + d.error);
     return;
   }
   noteTestRun(d);
+  a11yAnnounce("Tests finished: " + d.passed +
+    " passed, " + d.failed + " failed.");
   lastTestFailures = (d.results || [])
     .filter((r) => r.status !== "pass")
     .map((r) => ({ file: r.file, name: r.name }));
@@ -21251,6 +21311,10 @@ function renderMacroPanel() {
     label.textContent = (i + 1) + ". " + macroStepLabel(step);
     const del = document.createElement("button");
     del.textContent = "✕";
+    /* v3.40.0 a11y: icon-only button gets a name. */
+    del.setAttribute("aria-label",
+      "Delete macro step " + (i + 1));
+    del.title = "Delete macro step " + (i + 1);
     del.onclick = () => {
       if (macroRecording) {
         macroRecording.splice(i, 1);
@@ -22077,6 +22141,285 @@ try { window.__ghostAlerts = { ALERT_KINDS,
   completionAlertCall }; } catch (e) {}
 /*@@ALERTS-END@@*/
 
+/*@@A11Y@@*/
+/* v3.40.0 accessibility pass. G36 shipped labels,
+   keyboard support, reduced motion and larger text,
+   but nobody had ever driven the app as a screen
+   reader meets it. The audit behind this build found:
+   the faint ink token under AA contrast on every
+   surface, placeholder text under AA, four accent
+   hover pairs under AA, ~30 icon-only buttons and
+   ~35 placeholder-only fields with no programmatic
+   name (fixed in index.html / style.css / ACCENTS),
+   panels that never moved or returned focus, list
+   rows a keyboard could not reach, and a chat log
+   whose polite live region was fed one token at a
+   time during streaming while test results were
+   never announced at all.
+
+   This block is the runtime half, kept pure the way
+   the other feature blocks are: an announcer with a
+   throttled progress channel (completions always
+   speak; progress notes are deduplicated and at
+   most one per A11Y_PROGRESS_MIN_MS, so a streaming
+   reply or a 50-step agent run cannot become a
+   monologue), a focus keeper for the overlay panels
+   (focus moves to the first control on open, Tab is
+   contained while open, focus returns to the opener
+   on close), and the row rule that makes the app's
+   clickable div rows keyboard-activatable. The glue
+   under the block wires them to the real DOM. */
+const A11Y_PROGRESS_MIN_MS = 5000;
+const A11Y_PANELS = [
+  "settingsPanel", "toolsPanel", "findPanel",
+  "diffPanel", "conflictPanel", "keysPanel",
+  "quickPanel", "todoPanel", "snipPanel",
+  "previewPanel", "tasksPanel", "supervisionPanel",
+  "pluginPanel"];
+const A11Y_ROW_CLASSES = [
+  "findRow", "todoRow", "taskRow", "snipRow",
+  "ctxRow", "ctxTile", "assetCard"];
+const A11Y_FOCUSABLE_SEL =
+  "button, [href], input, select, textarea, " +
+  "[tabindex]:not([tabindex=\"-1\"])";
+function a11yKeyActivates(key) {
+  return key === "Enter" || key === " " ||
+    key === "Spacebar";
+}
+/* The row rule, pure: a plain element becomes a
+   keyboard row when it carries one of the row
+   classes (or is a file/dir entry in the tree), has
+   a real click handler, is not already natively
+   interactive, and has not been rowified before. */
+function a11yRowTarget(f) {
+  if (!f || f.rowified) return false;
+  const tag = String(f.tag || "").toLowerCase();
+  if (tag === "button" || tag === "a" ||
+      tag === "input" || tag === "select" ||
+      tag === "textarea") return false;
+  if (!f.hasClick) return false;
+  const classes = f.classes || [];
+  for (const c of A11Y_ROW_CLASSES)
+    if (classes.indexOf(c) >= 0) return true;
+  if (f.inTree && (classes.indexOf("file") >= 0 ||
+      classes.indexOf("dir") >= 0)) return true;
+  return false;
+}
+function a11yLuminance(hex) {
+  const c = String(hex).replace("#", "");
+  const v = [0, 2, 4].map((i) =>
+    parseInt(c.substr(i, 2), 16) / 255)
+    .map((x) => x <= 0.03928 ? x / 12.92
+      : Math.pow((x + 0.055) / 1.055, 2.4));
+  return 0.2126 * v[0] + 0.7152 * v[1] +
+    0.0722 * v[2];
+}
+function a11yContrastRatio(fg, bg) {
+  const l1 = a11yLuminance(fg);
+  const l2 = a11yLuminance(bg);
+  const hi = Math.max(l1, l2), lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+/* The announcer: env supplies the two region
+   writers and a clock. announce() is for discrete
+   facts (a reply landed, tests finished); alert()
+   is the assertive channel, used sparingly;
+   progress() is the throttled channel - the same
+   text never repeats, and notes land at most once
+   per A11Y_PROGRESS_MIN_MS. */
+function createA11yAnnouncer(env) {
+  let lastAt = -Infinity, lastText = "";
+  return {
+    announce(text) {
+      if (text) env.say(String(text));
+    },
+    alert(text) {
+      if (text) env.sayAlert(String(text));
+    },
+    progress(text) {
+      if (!text) return false;
+      const t = String(text);
+      if (t === lastText) return false;
+      const now = env.now();
+      if (now - lastAt < A11Y_PROGRESS_MIN_MS)
+        return false;
+      lastAt = now; lastText = t;
+      env.say(t);
+      return true;
+    },
+  };
+}
+/* The focus keeper: env supplies focusable listing,
+   focus, the active element and containment, all
+   over opaque element handles. opened() records the
+   opener and moves focus to the panel's first
+   control (or the panel itself); closed() returns
+   focus to the opener; trapTab() decides what a Tab
+   at the panel's edge does. A stack, because panels
+   open over panels (preview over tools). */
+function createA11yFocusKeeper(env) {
+  const stack = [];
+  return {
+    opened(panel) {
+      if (stack.some((s) => s.panel === panel))
+        return null;
+      const opener = env.active();
+      stack.push({ panel, opener });
+      const f = env.focusables(panel);
+      const target = f.length ? f[0] : panel;
+      env.focus(target);
+      return target;
+    },
+    closed(panel) {
+      const i = stack.findIndex(
+        (s) => s.panel === panel);
+      if (i < 0) return null;
+      const entry = stack.splice(i, 1)[0];
+      if (entry.opener) env.focus(entry.opener);
+      return entry.opener || null;
+    },
+    top() {
+      return stack.length
+        ? stack[stack.length - 1].panel : null;
+    },
+    depth() { return stack.length; },
+    trapTab(panel, shiftKey) {
+      const f = env.focusables(panel);
+      if (!f.length) return { action: "none" };
+      const a = env.active();
+      if (!env.contains(panel, a))
+        return { action: "focus", el: f[0] };
+      if (!shiftKey && a === f[f.length - 1])
+        return { action: "focus", el: f[0] };
+      if (shiftKey && a === f[0])
+        return { action: "focus", el: f[f.length - 1] };
+      return { action: "pass" };
+    },
+  };
+}
+try { window.__ghostA11y = { A11Y_PANELS,
+  A11Y_ROW_CLASSES, A11Y_FOCUSABLE_SEL,
+  A11Y_PROGRESS_MIN_MS, a11yKeyActivates,
+  a11yRowTarget, a11yLuminance, a11yContrastRatio,
+  createA11yAnnouncer, createA11yFocusKeeper }; }
+catch (e) {}
+/*@@A11Y-END@@*/
+
+/* v3.40.0 a11y glue: the announcer speaks through
+   the visually-hidden live regions in index.html;
+   the keeper watches the overlay panels' hidden
+   class; the rowifier watches for clickable rows
+   and makes them focusable + Enter/Space active. */
+const a11yAnnouncer = createA11yAnnouncer({
+  say: (t) => {
+    const el = $("a11yLive");
+    if (el) { el.textContent = ""; el.textContent = t; }
+  },
+  sayAlert: (t) => {
+    const el = $("a11yAlert");
+    if (el) { el.textContent = ""; el.textContent = t; }
+  },
+  now: () => Date.now(),
+});
+function a11yAnnounce(text) {
+  try { a11yAnnouncer.announce(text); } catch (e) {}
+}
+function a11yAlert(text) {
+  try { a11yAnnouncer.alert(text); } catch (e) {}
+}
+function a11yProgress(text) {
+  try { a11yAnnouncer.progress(text); } catch (e) {}
+}
+const a11yKeeper = createA11yFocusKeeper({
+  focusables: (panel) => Array.from(
+    panel.querySelectorAll(A11Y_FOCUSABLE_SEL))
+    .filter((el) => !el.disabled &&
+      el.getClientRects().length > 0),
+  focus: (el) => { try { el.focus(); } catch (e) {} },
+  active: () => document.activeElement,
+  contains: (panel, el) => !!el && panel.contains(el),
+});
+try {
+  const a11yObs = new MutationObserver((muts) => {
+    for (const m of muts) {
+      const el = m.target;
+      if (A11Y_PANELS.indexOf(el.id) < 0) continue;
+      const hidden = el.classList.contains("hidden");
+      if (!hidden && !el.__a11yOpen) {
+        el.__a11yOpen = true;
+        a11yKeeper.opened(el);
+      } else if (hidden && el.__a11yOpen) {
+        el.__a11yOpen = false;
+        a11yKeeper.closed(el);
+      }
+    }
+  });
+  for (const id of A11Y_PANELS) {
+    const el = $(id);
+    if (el) a11yObs.observe(el,
+      { attributes: true, attributeFilter: ["class"] });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" && e.key !== "Escape") return;
+    const top = a11yKeeper.top();
+    if (!top) return;
+    if (!top.contains(e.target)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      top.classList.add("hidden");
+      return;
+    }
+    const r = a11yKeeper.trapTab(top, e.shiftKey);
+    if (r.action === "focus") {
+      e.preventDefault();
+      try { r.el.focus(); } catch (err) {}
+    }
+  }, true);
+} catch (e) {}
+function a11yRowify(el) {
+  try {
+    const facts = {
+      tag: el.tagName,
+      classes: Array.from(el.classList || []),
+      hasClick: typeof el.onclick === "function",
+      inTree: !!el.closest("#fileTree"),
+      rowified: !!el.__a11yRow,
+    };
+    if (!a11yRowTarget(facts)) return;
+    el.__a11yRow = true;
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("role", "button");
+  } catch (e) {}
+}
+try {
+  const a11yRowSel = A11Y_ROW_CLASSES
+    .map((c) => "." + c).join(", ") +
+    ", #fileTree .file, #fileTree .dir";
+  const a11yRowObs = new MutationObserver((muts) => {
+    for (const m of muts)
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.matches && n.matches(a11yRowSel))
+          a11yRowify(n);
+        if (n.querySelectorAll)
+          n.querySelectorAll(a11yRowSel)
+            .forEach(a11yRowify);
+      }
+  });
+  a11yRowObs.observe(document.body,
+    { childList: true, subtree: true });
+  document.querySelectorAll(a11yRowSel)
+    .forEach(a11yRowify);
+  document.addEventListener("keydown", (e) => {
+    if (!a11yKeyActivates(e.key)) return;
+    const t = e.target;
+    if (t && t.__a11yRow) {
+      e.preventDefault();
+      t.click();
+    }
+  });
+} catch (e) {}
+
 function notifyEnabled() {
   try { return localStorage.getItem("ghostide-notify")
     !== "0"; } catch (e) { return true; }
@@ -22117,6 +22460,19 @@ function notifyDone(title, body, startedAt) {
    the shared words. The payload is the ALERTS
    block's {kind, name, ok} and nothing else. */
 function notifyRunDone(kind, name, ok, startedAt) {
+  const payload = completionPayload(kind, name, ok);
+  /* v3.40.0 a11y: every run completion is announced
+     on the screen-reader channel, ahead of the ping
+     gates below - the announcer is not the sound /
+     notification switch, and a short run still
+     deserves its one spoken line. The words are the
+     ALERTS block's own title (kind + outcome, never
+     run content). */
+  try {
+    a11yAnnounce(completionWords(payload.kind,
+      payload.name, payload.ok).title + ": " +
+      payload.name);
+  } catch (e) {}
   const enabled = notifyEnabled();
   const hasBridge = !!(window.GhostNative &&
     window.GhostNative.completionAlert);
@@ -22126,7 +22482,6 @@ function notifyRunDone(kind, name, ok, startedAt) {
     hasBridge });
   if (decision === "off" || decision === "short")
     return;
-  const payload = completionPayload(kind, name, ok);
   if (decision === "legacy") {
     const w = completionWords(
       payload.kind, payload.name, payload.ok);
@@ -23096,6 +23451,9 @@ function apiRenderSaved() {
     const x = document.createElement("button");
     x.textContent = "✕";
     x.title = "Delete " + r.name;
+    /* v3.40.0 a11y: a title alone is not a reliable
+       accessible name - mirror it into aria-label. */
+    x.setAttribute("aria-label", "Delete " + r.name);
     x.onclick = async () => {
       apiSavedList.splice(i, 1);
       await apiPersistSaved();

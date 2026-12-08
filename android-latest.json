@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.39.0.apk",
- "notes": "Mid-chat model switching: the chat header's picker swaps between the installed local models in place and keeps the conversation - history, project context and the saved record carry over, with a divider naming each switch. Sending locks only during the swap; a failed load restores the previous model and says so. Sends are fitted to the active model's context window (4096 on the phone, 8192 on desktop) with any trim metered, never silent. Switching is refused while an agent run or a streaming reply is active. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.40.0.apk",
+ "notes": "TalkBack / accessibility audit + fixes: measured WCAG AA contrast fixes (faint ink token, placeholders, four accent hover pairs, solid focus outline), programmatic labels for every button and field, panel focus management with return-to-opener, keyboard-reachable list rows, and screen-reader announcements that no longer stream token by token. ACCESSIBILITY.md records the audit and the honest remainder: no real TalkBack device session has been run. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T07:43:36Z",
- "sha256": "fc52d743298eadf0582d8c45917498911370d3d75c1fb1c6c48a2e0f673ea010",
- "sizeBytes": 21186913,
- "version": "3.39.0",
- "versionCode": 238
+ "publishedAt": "2026-12-08T08:10:00Z",
+ "sha256": "f53de2ae920171ea44f8c59ba8b05167b77e0ee38120fc6d2a2023e264e7c249",
+ "sizeBytes": 21191009,
+ "version": "3.40.0",
+ "versionCode": 239
 }
