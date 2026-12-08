@@ -200,6 +200,30 @@ we know about, stated plainly - most are trade-offs, not surprises.
   the resume path, as before. Delivery, grouping and
   tap routing are pinned by harness + JVM decision
   tests, not yet exercised on a physical phone.
+- Mid-chat model switching (v3.39.0): the chat
+  header's picker switches between the installed
+  local models without losing the conversation - the
+  history, project context, open files and the saved
+  session record carry over, and a divider in the
+  chat names each switch. Real limits: a switch is
+  refused while an agent run or a streaming reply is
+  active (never swapped under a run); sending is
+  locked only for the swap itself, which on the
+  phone means a full unload + load of the model, so
+  it takes as long as a model load takes; sends are
+  fitted to the active model's served context window
+  (4096 tokens on the phone, 8192 on desktop) - the
+  turns setting applies first, then the oldest
+  messages are left out of a send that cannot fit,
+  which the context meter says out loud (the full
+  conversation is always kept; only what is sent is
+  fitted), and a switch to a smaller window notes
+  the trim on its divider; a llama-server started
+  outside GhostIDE (desktop) owns its model and
+  cannot be swapped from here. On the phone the app
+  menu's Models screen still switches the old way
+  (it reloads the IDE page; the conversation
+  restores from its saved record).
 - arm64-v8a only. Older 32-bit phones cannot load the engine.
 - The 3B model wants a phone with ~6 GB RAM or more; on smaller
   phones it may load slowly or be killed by the OS under pressure.

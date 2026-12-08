@@ -3176,6 +3176,7 @@ function modelStoreCard(box, m) {
           { id: m.id });
         if (d.error) { alert(d.error); return; }
         pollHealth();
+        refreshChatModels();
         rerender();
       }));
     if (m.role === "embedding")
@@ -3490,6 +3491,133 @@ $("startModelBtn").onclick = async () => {
 };
 setInterval(pollHealth, 4000);
 pollHealth();
+
+/* v3.39.0: chat-header model switcher glue. The
+   MODELSWITCH block owns the decisions; this wires
+   it to the real seams: the phone answers the
+   switcher's listing + swap on /api/model/switch
+   (GET lists, POST swaps in place - the native
+   Models selection is the source of truth and the
+   IdeServer swap updates it), the desktop answers
+   the store listing and the chatSwitch swap on
+   /api/models/active (server.py's MODEL is the
+   source of truth there). A switch never touches
+   the history array except through pushDivider. */
+async function fetchModelListing() {
+  try {
+    const r = await fetch("/api/model/switch");
+    const d = await r.json();
+    if (d && d.platform === "phone" &&
+        Array.isArray(d.models))
+      return msNormalizeListing(d, "phone");
+  } catch (e) { /* not the phone server; try desktop */ }
+  const r2 = await fetch("/api/models/store");
+  return msNormalizeListing(await r2.json(), "desktop");
+}
+async function postModelSwitch(id) {
+  if (chatModelSwitcher.state.source === "phone")
+    return postJson("/api/model/switch", { id });
+  return postJson("/api/models/active",
+    { id, chatSwitch: true });
+}
+function setModelSwitchLock(on) {
+  const ta = $("chatText"), btn = $("chatSend"),
+    sel = $("chatModelSel");
+  if (!ta || !btn || !sel) return;
+  ta.disabled = !!on;
+  btn.disabled = !!on;
+  sel.disabled = !!on;
+  if (on) {
+    btn.textContent = "Switching…";
+    $("chatModelState").textContent =
+      "switching model…";
+  } else {
+    btn.textContent = "Send";
+    btn.onclick = sendChat;
+    syncChatModelUi();
+  }
+}
+function syncChatModelUi() {
+  const sel = $("chatModelSel");
+  if (!sel) return;
+  const st = chatModelSwitcher.state;
+  while (sel.firstChild) sel.removeChild(sel.firstChild);
+  const installed = st.models.filter((m) => m.installed);
+  if (!installed.length) {
+    const o = document.createElement("option");
+    o.value = "";
+    o.textContent = "no model installed";
+    sel.appendChild(o);
+    sel.disabled = true;
+    return;
+  }
+  sel.disabled = chatModelSwitcher.state.switching;
+  for (const m of installed) {
+    const o = document.createElement("option");
+    o.value = m.id;
+    o.textContent = m.label + " · " + fmtGB(m.bytes);
+    sel.appendChild(o);
+  }
+  sel.value = st.activeId;
+  sel.title = "Chat model - switch without losing " +
+    "this conversation";
+}
+const chatModelSwitcher = msCreateSwitcher({
+  fetchListing: fetchModelListing,
+  postSwitch: postModelSwitch,
+  isAgentRunning: () => agentRunning,
+  isChatBusy: () => !!chatAbort,
+  getHistory: () => history,
+  pushDivider: (text) => {
+    history.push({ role: "divider", content: text });
+    addMsg("SYSTEM", text);
+    saveHistory();
+  },
+  setLock: setModelSwitchLock,
+  reserveTokens: () => answerMaxTokens(
+    settings.chatLength, settings.shortAnswers,
+    BEHAVIOR.chat.maxTokens, settings.customTokens),
+  systemAllowance: () => 1200,
+});
+async function refreshChatModels() {
+  try {
+    await chatModelSwitcher.refresh();
+  } catch (e) { /* listing is a convenience; the
+    picker simply stays empty until a later refresh */ }
+  syncChatModelUi();
+}
+function activeModelCtxTokens() {
+  const m = chatModelSwitcher.activeModel();
+  if (m && m.ctxTokens) return m.ctxTokens;
+  return chatModelSwitcher.state.source === "phone"
+    ? 4096 : MS_DESKTOP_CTX;
+}
+$("chatModelSel").onchange = async (e) => {
+  const id = e.target.value;
+  const st = $("chatModelState");
+  const r = await chatModelSwitcher.switchTo(id);
+  if (r.ok) {
+    if (st) st.textContent = "";
+    pollHealth();
+  } else if (r.reason === "load-failed") {
+    const now = chatModelSwitcher.activeModel();
+    addMsg("SYSTEM", "Model switch failed: " +
+      r.error + (r.restored && now
+        ? " Still on " + now.label + " - the " +
+          "conversation is unchanged."
+        : " The model is down - use Start model. " +
+          "The conversation is unchanged."));
+    if (st) st.textContent = r.restored
+      ? "switch failed - previous model kept" :
+        "switch failed - model down";
+    pollHealth();
+  } else {
+    addMsg("SYSTEM", r.text);
+    if (st) st.textContent = "";
+  }
+  syncChatModelUi();
+};
+refreshChatModels();
 
 /* v1.49 polish: chat options fold. */
 $("chatOptsBtn").onclick = () =>
@@ -4963,6 +5091,14 @@ function loadHistory() {
     items = JSON.parse(localStorage.getItem(historyKey()) || "[]");
   } catch (e) { items = []; }
   for (const m of items) {
+    /* v3.39.0: divider entries (model switches) are
+       part of the saved record and render back as
+       system lines; they never ride to a model. */
+    if (m.role === "divider") {
+      history.push(m);
+      addMsg("SYSTEM", m.content);
+      continue;
+    }
     if (m.role !== "user" && m.role !== "assistant") continue;
     history.push(m);
     if (m.role === "user") {
@@ -5301,8 +5437,26 @@ async function sendChat() {
   history.push({ role: "user", content: text });
   maybeAutoName(text);
   saveHistory();
+  /* v3.39.0: what the active model is sent - the
+     turns window, then fitted to ITS context window
+     (dividers never ride). The full history stays;
+     only the sent window is fitted, and a fit that
+     leaves messages out is metered, not silent. */
+  const ansMax = answerMaxTokens(settings.chatLength,
+    settings.shortAnswers, BEHAVIOR.chat.maxTokens,
+    settings.customTokens);
+  const fitted = msHistoryForModel(history,
+    settings.historyTurns, {
+      ctxTokens: activeModelCtxTokens(),
+      systemTokens: msEstTokens(sysContent),
+      reserveTokens: ansMax });
+  if (fitted.trimmed)
+    $("ctxMeter").textContent = "context: fitted to " +
+      "the active model's window - " + fitted.dropped +
+      " older message(s) left out of this send (the " +
+      "full conversation is kept)";
   const messages = [{ role: "system", content: sysContent },
-    ...windowHistory(history, settings.historyTurns)];
+    ...fitted.kept];
 
   const chatT0 = Date.now();
   const body = addMsg("GHOST", "", true);
@@ -5335,9 +5489,7 @@ async function sendChat() {
       signal: chatAbort.signal,
       body: JSON.stringify({
         messages, stream: true,
-        max_tokens: answerMaxTokens(settings.chatLength,
-          settings.shortAnswers, BEHAVIOR.chat.maxTokens,
-          settings.customTokens),
+        max_tokens: ansMax,
         temperature: settings.temperature }),
     });
     const reader = r.body.getReader();
@@ -5386,9 +5538,7 @@ async function sendChat() {
   if (stats) {
     $("ctxMeter").textContent = stats;
     const lr = lastRunText(stats, settings.temperature,
-      answerMaxTokens(settings.chatLength,
-        settings.shortAnswers, BEHAVIOR.chat.maxTokens,
-        settings.customTokens));
+      ansMax);
     $("lastRun").textContent = lr;
     try {
       localStorage.setItem("ghostide-lastrun", lr);
@@ -21581,6 +21731,274 @@ function pingWorthIt(startedAt, now, enabled) {
 try { window.__ghostPing = { pingWorthIt, PING_MIN_MS }; }
 catch (e) {}
 /*@@PING-END@@*/
+
+/*@@MODELSWITCH@@*/
+/* v3.39.0: mid-chat model switching. The chat header
+   gains a switcher listing the INSTALLED local
+   models; picking another one swaps the inference
+   backend in place - the conversation (history,
+   project context, open files, the session's saved
+   records) is never touched by a switch, except for
+   one divider entry appended to it so a later reader
+   can see which model wrote what. This block owns
+   the pure machinery: listing normalization (the
+   phone's /api/model/switch GET shape and the
+   desktop store's shape), the one switch decision,
+   the context-fit rule and the stateful switcher
+   the glue drives with real seams.
+
+   Context honesty: every model declares the context
+   window it is actually served with (the phone runs
+   every variant at N_CTX 4096; the desktop server
+   loads at 8192). historyForModel() applies the
+   user's history-turns window first, then fits what
+   remains into the ACTIVE model's window, leaving
+   out the oldest messages when they cannot fit; a
+   switch whose target window fits strictly less of
+   the current history than the source window did
+   says so on its divider ("context trimmed to fit")
+   instead of dropping history silently. The full
+   history itself is never deleted - only what is
+   SENT is fitted.
+
+   Agent rule (the safer of the two the brief
+   offered): a switch is REFUSED while an agent run
+   (or a streaming chat reply) is active - never
+   swapped under a running agent, never deferred
+   silently either; the refusal says why and the
+   picker snaps back. */
+const MS_DESKTOP_CTX = 8192;
+function msEstTokens(text) {
+  if (!text) return 0;
+  return Math.ceil(String(text).length / 4);
+}
+function msModelLabel(m) {
+  return String((m && (m.label || m.name)) || "model");
+}
+function msNormalizeListing(raw, source) {
+  const out = { source: source || "", activeId: "",
+    ctxTokens: 0, models: [] };
+  if (!raw || typeof raw !== "object") return out;
+  const phone = Array.isArray(raw.models) &&
+    (source === "phone" || "activeId" in raw);
+  out.ctxTokens = Number(raw.ctxTokens) ||
+    (phone ? 4096 : MS_DESKTOP_CTX);
+  out.activeId = phone
+    ? String(raw.activeId || "")
+    : String((raw.active && raw.active.id) || "");
+  for (const m of raw.models || []) {
+    if (!m || typeof m !== "object") continue;
+    if (!phone && m.role && m.role !== "chat") continue;
+    const id = String(m.id || "");
+    if (!id) continue;
+    out.models.push({
+      id,
+      label: msModelLabel(m),
+      bytes: Number(m.bytes) || 0,
+      installed: !!m.installed,
+      active: phone ? !!m.active : id === out.activeId,
+      ctxTokens: Number(m.ctxTokens) || out.ctxTokens });
+  }
+  if (!out.activeId) {
+    const a = out.models.find((m) => m.active);
+    if (a) out.activeId = a.id;
+  }
+  for (const m of out.models)
+    m.active = m.id === out.activeId;
+  return out;
+}
+/* The one switch decision, pure. Refusals carry a
+   reason word the glue turns into the honest
+   message; nothing here ever says "go" for a model
+   that is not installed or already active. */
+function msSwitchDecision(o) {
+  o = o || {};
+  if (o.switching) return { ok: false, reason: "busy" };
+  if (o.agentRunning) return { ok: false, reason: "agent" };
+  if (o.chatBusy) return { ok: false, reason: "stream" };
+  if (!o.installed) return { ok: false, reason: "not-installed" };
+  if (o.sameAsActive) return { ok: false, reason: "same" };
+  return { ok: true, reason: "" };
+}
+function msRefusalText(reason, label) {
+  if (reason === "agent")
+    return "Model switch refused: an agent run is " +
+      "active. The model is never swapped under a " +
+      "running agent - switch when the run finishes. " +
+      "Nothing was changed.";
+  if (reason === "stream")
+    return "Model switch refused: a reply is still " +
+      "streaming. Stop it or let it finish, then " +
+      "switch. Nothing was changed.";
+  if (reason === "busy")
+    return "A model switch is already in progress.";
+  if (reason === "not-installed")
+    return (label || "That model") + " is not " +
+      "installed, so there is nothing to switch to.";
+  if (reason === "same")
+    return (label || "That model") + " is already " +
+      "the active model.";
+  return "Model switch refused. Nothing was changed.";
+}
+/* Fit messages into a window: newest kept first,
+   oldest dropped, at least the newest message kept
+   even when it alone overflows (the server reports
+   its own overflow honestly from there). Returns
+   the kept list in order plus the trim facts. */
+function msFitHistory(msgs, opts) {
+  const o = opts || {};
+  const ctx = Number(o.ctxTokens) || 0;
+  const list = Array.isArray(msgs) ? msgs : [];
+  if (!ctx) return { kept: list.slice(), trimmed: false,
+    dropped: 0, usedTokens: 0 };
+  const budget = Math.max(0, ctx -
+    (Number(o.systemTokens) || 0) -
+    (Number(o.reserveTokens) || 0));
+  const keptRev = [];
+  let used = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const t = msEstTokens(list[i] && list[i].content);
+    if (keptRev.length && used + t > budget) break;
+    keptRev.push(list[i]);
+    used += t;
+  }
+  keptRev.reverse();
+  return { kept: keptRev,
+    trimmed: keptRev.length < list.length,
+    dropped: list.length - keptRev.length,
+    usedTokens: used };
+}
+/* What a send actually carries for the active
+   model: divider entries never ride along (they
+   are the reader's record, not the model's), the
+   user's turns window applies, then the fit. */
+function msHistoryForModel(history, turns, opts) {
+  const convo = (Array.isArray(history) ? history : [])
+    .filter((m) => m && (m.role === "user" ||
+      m.role === "assistant"));
+  const t = parseInt(turns, 10);
+  const win = (!t || t <= 0) ? convo : convo.slice(-t * 2);
+  return msFitHistory(win, opts);
+}
+/* Would the target window fit strictly less of
+   this history than the source window does? Both
+   fits run with the same system allowance + answer
+   reserve, so the comparison is apples to apples. */
+function msTrimNoteNeeded(history, fromCtx, toCtx,
+    systemTokens, reserveTokens) {
+  if (!fromCtx || !toCtx || toCtx >= fromCtx)
+    return false;
+  const convo = (Array.isArray(history) ? history : [])
+    .filter((m) => m && (m.role === "user" ||
+      m.role === "assistant"));
+  const a = msFitHistory(convo,
+    { ctxTokens: fromCtx, systemTokens, reserveTokens });
+  const b = msFitHistory(convo,
+    { ctxTokens: toCtx, systemTokens, reserveTokens });
+  return b.kept.length < a.kept.length;
+}
+function msDividerText(fromLabel, toLabel, trimmed) {
+  let s = "🔀 Switched to " + toLabel;
+  if (fromLabel && fromLabel !== toLabel)
+    s += " (from " + fromLabel + ")";
+  if (trimmed)
+    s += " · context trimmed to fit " + toLabel +
+      "'s window";
+  return s;
+}
+/* The stateful switcher. env seams (all injected,
+   so the harness drives this exact code against a
+   fake inference layer):
+     fetchListing(): the normalized listing
+     postSwitch(id): the platform swap call, answering
+       {ok, error, restored, activeId}
+     isAgentRunning(), isChatBusy()
+     getHistory(): the live history array (read-only
+       here - a switch never mutates it)
+     pushDivider(text): appends the divider to the
+       conversation + its saved record
+     setLock(on): the composer's switching state
+     reserveTokens(): the answer reserve for fits
+     systemAllowance(): tokens of standing system
+       context for the trim comparison           */
+function msCreateSwitcher(env) {
+  const state = { models: [], activeId: "",
+    source: "", switching: false };
+  function activeModel() {
+    return state.models.find(
+      (m) => m.id === state.activeId) || null;
+  }
+  async function refresh() {
+    const listing = await env.fetchListing();
+    state.models = listing.models || [];
+    state.activeId = listing.activeId || "";
+    state.source = listing.source || "";
+    return listing;
+  }
+  async function switchTo(id) {
+    const target = state.models.find(
+      (m) => m.id === id) || null;
+    const decision = msSwitchDecision({
+      switching: state.switching,
+      agentRunning: !!env.isAgentRunning(),
+      chatBusy: !!env.isChatBusy(),
+      installed: !!(target && target.installed),
+      sameAsActive: !!target &&
+        target.id === state.activeId });
+    if (!decision.ok)
+      return { ok: false, reason: decision.reason,
+        text: msRefusalText(decision.reason,
+          target ? target.label : "") };
+    const from = activeModel();
+    state.switching = true;
+    env.setLock(true);
+    let res;
+    try {
+      res = await env.postSwitch(id);
+    } catch (e) {
+      res = { ok: false, error: String(e),
+        restored: true };
+    }
+    state.switching = false;
+    env.setLock(false);
+    if (res && res.ok) {
+      state.activeId = String(res.activeId || id);
+      for (const m of state.models)
+        m.active = m.id === state.activeId;
+      const now = activeModel();
+      const trimmed = msTrimNoteNeeded(
+        env.getHistory(),
+        from ? from.ctxTokens : 0,
+        now ? now.ctxTokens : 0,
+        env.systemAllowance(), env.reserveTokens());
+      env.pushDivider(msDividerText(
+        from ? from.label : "",
+        now ? now.label : msModelLabel(target),
+        trimmed));
+      return { ok: true, trimmed,
+        activeId: state.activeId };
+    }
+    /* Failure: the server says whether the previous
+       model is back (restored) and which model is
+       active now; believe it, never the picker. */
+    if (res && res.activeId) {
+      state.activeId = String(res.activeId);
+      for (const m of state.models)
+        m.active = m.id === state.activeId;
+    }
+    return { ok: false, reason: "load-failed",
+      restored: !!(res && res.restored),
+      error: (res && res.error) || "load failed",
+      activeId: state.activeId };
+  }
+  return { state, activeModel, refresh, switchTo };
+}
+try { window.__ghostModelSwitch = { MS_DESKTOP_CTX,
+  msEstTokens, msNormalizeListing, msSwitchDecision,
+  msRefusalText, msFitHistory, msHistoryForModel,
+  msTrimNoteNeeded, msDividerText, msCreateSwitcher }; }
+catch (e) {}
+/*@@MODELSWITCH-END@@*/
 
 /*@@ALERTS@@*/
 /* v3.38.0: background completion alerts. When a run

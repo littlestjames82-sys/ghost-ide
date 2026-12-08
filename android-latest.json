@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.38.0.apk",
- "notes": "Background completion alerts: when an agent, plan or fix-my-tests run finishes while the app is in the background, a notification names the run and its outcome - never code or chat text - and tapping it opens the finished run's chat. Model-download notifications now tap through to the models panel. Nothing posts while the app is on screen or when Android notifications are off. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.39.0.apk",
+ "notes": "Mid-chat model switching: the chat header's picker swaps between the installed local models in place and keeps the conversation - history, project context and the saved record carry over, with a divider naming each switch. Sending locks only during the swap; a failed load restores the previous model and says so. Sends are fitted to the active model's context window (4096 on the phone, 8192 on desktop) with any trim metered, never silent. Switching is refused while an agent run or a streaming reply is active. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T07:13:05Z",
- "sha256": "bb12a4fb899506b5cacc0568cf52fa5554732e14a4a880b14049e736dd9e5644",
- "sizeBytes": 21182817,
- "version": "3.38.0",
- "versionCode": 237
+ "publishedAt": "2026-12-08T07:43:36Z",
+ "sha256": "fc52d743298eadf0582d8c45917498911370d3d75c1fb1c6c48a2e0f673ea010",
+ "sizeBytes": 21186913,
+ "version": "3.39.0",
+ "versionCode": 238
 }

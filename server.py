@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.38.0"
+APP_VERSION = "3.39.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -3098,6 +3098,7 @@ def models_store():
                      "freeBytes": free},
             "active": {"id": active_id, "name": MODEL_NAME,
                        "path": MODEL},
+            "ctxTokens": 8192,
             "import": imp,
             "models": cards}
 
@@ -3227,6 +3228,79 @@ def _set_active_model(mid):
                              "is missing"}
         return _switch_to_path(p)
     return {"error": "unknown model: " + str(mid)}
+
+
+def _wait_model_up(timeout_s):
+    """Poll the model endpoint until it answers healthy
+    or the model process we started dies / time runs
+    out (v3.39.0, for the mid-chat switch)."""
+    import time as _time
+    deadline = _time.time() + timeout_s
+    while _time.time() < deadline:
+        if llama_health():
+            return True
+        if _model_proc is not None \
+                and _model_proc.poll() is not None:
+            return False
+        _time.sleep(0.4)
+    return llama_health()
+
+
+def _switch_chat_model(mid):
+    """v3.39.0: the mid-chat model switch. Sets the
+    active model (the store's own path, so MODEL /
+    MODEL_NAME stay the one source of truth), stops
+    the old server, starts the new one and WAITS for
+    it to answer. On failure it switches back to the
+    previous model and restarts that, and says
+    whether the restore worked - the chat picker
+    believes this answer, never its own guess. A
+    llama-server started outside GhostIDE cannot be
+    swapped (we do not own its model), and says so."""
+    global MODEL, MODEL_NAME
+    if _model_proc is None and llama_health():
+        return {"error": "a llama-server started "
+                         "outside GhostIDE is running; "
+                         "GhostIDE cannot swap its "
+                         "model. Stop it, then switch "
+                         "here and use Start model.",
+                "code": "external-model-server",
+                "restored": True}
+    prev_path, prev_name = MODEL, MODEL_NAME
+    res = _set_active_model(mid)
+    if res.get("error"):
+        res.setdefault("restored", True)
+        return res
+    # The old process was terminated by the switch;
+    # let it actually exit before the new one binds.
+    import time as _time
+    for _ in range(25):
+        if _model_proc is None \
+                or _model_proc.poll() is not None:
+            break
+        _time.sleep(0.4)
+    start_model()
+    if _wait_model_up(180):
+        return {"ok": True, "modelName": MODEL_NAME,
+                "modelPath": MODEL,
+                "activeId": mid}
+    restored = False
+    if Path(prev_path).is_file():
+        _switch_to_path(Path(prev_path))
+        start_model()
+        restored = _wait_model_up(180)
+    else:
+        if _model_proc and _model_proc.poll() is None:
+            _model_proc.terminate()
+        MODEL, MODEL_NAME = prev_path, prev_name
+    return {"error": "the new model did not come up" +
+            ("; switched back to " + prev_name
+             if restored else
+             "; the previous model could not be "
+             "restarted either - use Start model"),
+            "restored": restored,
+            "modelName": MODEL_NAME,
+            "modelPath": MODEL}
 
 
 def _delete_model(mid, stop=False):
@@ -9106,6 +9180,15 @@ class Handler(SimpleHTTPRequestHandler):
                         data.get("name")))
             if parsed.path == "/api/models/active":
                 data = self.read_json()
+                # v3.39.0: the chat header's switch
+                # asks for the full swap (stop, start,
+                # wait, roll back on failure); the
+                # store's Use button keeps the plain
+                # set-active behaviour.
+                if data.get("chatSwitch"):
+                    return self.send_json(
+                        _switch_chat_model(
+                            str(data.get("id", ""))))
                 return self.send_json(
                     _set_active_model(
                         str(data.get("id", ""))))

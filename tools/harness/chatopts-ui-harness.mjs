@@ -142,8 +142,12 @@ ck("sendChat uses the persona suffix",
    src.includes("personaSuffix(settings.chatStyle"));
 ck("sendChat uses the answer-length mapping",
    src.includes("answerMaxTokens(settings.chatLength"));
-ck("sendChat windows the history it sends",
-   src.includes("windowHistory(history"));
+ck("sendChat windows the history it sends " +
+   "(v3.39: msHistoryForModel applies the same " +
+   "turns window, then fits the active model's " +
+   "context window; windowHistory itself is still " +
+   "driven directly below)",
+   src.includes("msHistoryForModel(history"));
 ck("sendChat no longer hard-codes the short flag alone",
    !src.includes("settings.shortAnswers ? 512"));
 ck("the send key honors the Ctrl+Enter setting",

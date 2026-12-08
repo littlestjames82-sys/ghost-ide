@@ -713,7 +713,7 @@
       "format": "esm"
     },
     "web/src/main.js": {
-      "bytes": 874844,
+      "bytes": 889982,
       "imports": [
         {
           "path": "node_modules/@codemirror/view/dist/index.js",
@@ -893,10 +893,10 @@
           "bytesInOutput": 287
         },
         "web/src/main.js": {
-          "bytesInOutput": 744721
+          "bytesInOutput": 755465
         }
       },
-      "bytes": 923244
+      "bytes": 933988
     },
     "web/chunks/markdown-FHAB7ZHT.js": {
       "imports": [
