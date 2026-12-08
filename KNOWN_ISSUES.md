@@ -48,8 +48,18 @@ we know about, stated plainly - most are trade-offs, not surprises.
   in the app, only viewed - and a single chunk is bounded
   at 128 KiB, so a file with enormous single lines pages
   by bytes, not by lines.
-- Format on save needs black/ruff/prettier installed on the desktop;
-  without one, the IDE says so instead of pretending.
+- Formatting: Format Document and format on save shell out to
+  black/ruff/prettier on the desktop when one is installed. Since
+  3.33 a built-in formatter in the web bundle covers JSON (parse +
+  pretty-print), JavaScript/CSS/HTML (a conservative structure
+  re-indent that never touches string/template/comment contents
+  and refuses files it cannot tokenize confidently) and Python
+  (basic cleanup only: trailing whitespace, leading tabs to
+  spaces, blank-line folding - no re-indentation), so formatting
+  works on Android too, and the status line names which formatter
+  actually ran. The built-in is a re-indenter, not prettier: it
+  does not rewrap lines, split or join lines, or sort anything,
+  and embedded JS/CSS inside an HTML file is left as-is.
 
 ## Context
 - Project slices come from GhostSlice estimates (calibrated, not an

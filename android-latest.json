@@ -1,10 +1,10 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.32.0.apk",
- "notes": "Conflict-safe LAN sync: syncs are planned from SHA-256 hashes on both sides before anything moves - one-side changes copy, identical files skip, both-sides-changed files wait for your per-file choice (mine / theirs / keep both), and plan-guarded writes hold back anything that changed since the plan. No three-way text merge yet. No permission changes (still 8).",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.33.0.apk",
+ "notes": "Built-in formatter: Format Document and format-on-save now work on the phone - JSON pretty-prints, JS/CSS/HTML get a conservative built-in re-indent that never touches string, template, comment or regex contents, and Python gets basic cleanup. Desktop still prefers black/ruff/prettier when installed, and the status line names which formatter ran. No permission changes (still 8).",
  "notesUrl": "https://ghostdeveloperstudio.com/ghost-ide/",
- "publishedAt": "2026-12-08T05:03:03Z",
- "sha256": "aac1f57dc5148eb88a1715c6353266ac323d11bc544cd2f553d94a084bc4d064",
- "sizeBytes": 20546226,
- "version": "3.32.0",
- "versionCode": 231
+ "publishedAt": "2026-12-08T05:21:40Z",
+ "sha256": "94eb50fec691885b964ce735e7e5b27516568e7dbe4f2943f99088bf733041f8",
+ "sizeBytes": 20550323,
+ "version": "3.33.0",
+ "versionCode": 232
 }

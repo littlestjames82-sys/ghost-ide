@@ -537,6 +537,566 @@ try { window.__ghostSyncSafe = { syncHashMap, syncPlan,
 catch (e) {}
 /*@@SYNCSAFE-END@@*/
 
+/*@@FORMAT@@*/
+/* v3.33.0 Built-in formatter.
+   Format Document / format-on-save used to shell
+   out to black/ruff/prettier on the DESKTOP server;
+   the phone build has none of those, so formatting
+   there simply failed. This block is the built-in
+   fallback that runs entirely in the web bundle:
+   the pipeline still prefers a real external tool
+   when the server reports one ran, and this
+   formatter is the only path on Android. Scope,
+   honestly:
+     - JSON: parse + pretty-print at the project's
+       indent; invalid JSON is an error, never a
+       best-effort rewrite.
+     - JavaScript / CSS / HTML: a conservative
+       structure re-indenter. It re-indents lines
+       from the token structure ({ } blocks for
+       JS/CSS, tag nesting for HTML) and trims
+       trailing whitespace. It NEVER rewrites line
+       content: string literals, template literals,
+       comments and regex literals are tokenized
+       around, and any line that begins inside one
+       is preserved byte for byte. It does not join,
+       split, wrap or reorder lines. When the token
+       structure cannot be followed confidently
+       (unterminated string/comment/template/regex,
+       unbalanced braces or tags, a close with no
+       open) it refuses - { ok: false, reason } -
+       and the caller leaves the document untouched.
+     - Python: basic cleanup only - trailing
+       whitespace, leading tabs expanded to the
+       project indent, runs of 3+ blank lines folded
+       to 2, exactly one trailing newline. Lines
+       inside a string are preserved byte for byte;
+       there is NO re-indentation.
+   This block is pure (text in, result out) so the
+   UI harness can extract and drive it. */
+const BUILTIN_FORMAT_TOOL = "Built-in formatter";
+const FORMAT_HTML_VOID = { area: 1, base: 1, br: 1,
+  col: 1, embed: 1, hr: 1, img: 1, input: 1,
+  link: 1, meta: 1, param: 1, source: 1, track: 1,
+  wbr: 1 };
+const FORMAT_HTML_RAW = { script: 1, style: 1,
+  pre: 1, textarea: 1 };
+const FORMAT_JS_KEYWORDS = { "return": 1, "typeof": 1,
+  "case": 1, "delete": 1, "void": 1, "in": 1,
+  "of": 1, "instanceof": 1, "new": 1, "yield": 1,
+  "await": 1, "else": 1, "do": 1, "throw": 1 };
+const FORMAT_PY_PREFIXES = { r: 1, u: 1, b: 1, f: 1,
+  rb: 1, br: 1, rf: 1, fr: 1, ur: 1, ru: 1 };
+function formatIndentStr(indent) {
+  return indent === 4 ? "    " : "  ";
+}
+function builtinFormatLang(path) {
+  const m = /\.([A-Za-z0-9]+)$/.exec(path || "");
+  const ext = m ? m[1].toLowerCase() : "";
+  if (ext === "json") return "json";
+  if (ext === "js" || ext === "mjs" || ext === "cjs")
+    return "javascript";
+  if (ext === "css") return "css";
+  if (ext === "html" || ext === "htm") return "html";
+  if (ext === "py") return "python";
+  return null;
+}
+/* Tokenize a brace language (JS or CSS) line by
+   line. Returns per-line { prot, opens, closes,
+   lead }: prot = the line begins inside a string /
+   template / comment / regex and must be preserved
+   byte for byte; opens/closes = { } delta from code
+   characters only; lead = leading } closers, which
+   dedent the line itself. Any structure the scanner
+   cannot follow to a balanced end is a refusal. */
+function formatBraceScan(text, opts) {
+  const lines = [];
+  const newCur = (prot) => ({ prot: !!prot, opens: 0,
+    closes: 0, lead: 0, leadOpen: true });
+  let cur = newCur(false);
+  const stack = [{ t: "code", interp: false, depth: 0 }];
+  let brace = 0, paren = 0, brack = 0;
+  let prev = "op"; // "op" | "value" (regex heuristic)
+  const n = text.length;
+  let i = 0;
+  const top = () => stack[stack.length - 1];
+  const fail = (reason) => ({ ok: false, reason });
+  while (i < n) {
+    const ch = text[i];
+    if (ch === "\n") {
+      const t0 = top().t;
+      if (t0 === "sq" || t0 === "dq") {
+        let bs = 0, k = i - 1;
+        while (k >= 0 && text[k] === "\\") { bs++; k--; }
+        if (bs % 2 === 0)
+          return fail("unterminated string literal - " +
+            "built-in formatter cannot tokenize this file");
+      }
+      if (t0 === "re" || t0 === "cc")
+        return fail("unterminated regular expression - " +
+          "built-in formatter cannot tokenize this file");
+      lines.push(cur);
+      if (top().t === "lc") stack.pop();
+      const t = top().t;
+      cur = newCur(t === "tpl" || t === "bc" ||
+        t === "sq" || t === "dq" || t === "re" ||
+        t === "cc");
+      i++;
+      continue;
+    }
+    const fr = top();
+    if (fr.t === "lc") { i++; continue; }
+    if (fr.t === "bc") {
+      if (ch === "*" && text[i + 1] === "/") {
+        stack.pop(); i += 2;
+      } else i++;
+      continue;
+    }
+    if (fr.t === "sq" || fr.t === "dq") {
+      const q = fr.t === "sq" ? "'" : '"';
+      if (ch === "\\") { i += 2; continue; }
+      if (ch === q) {
+        stack.pop(); prev = "value"; i++; continue;
+      }
+      i++; continue;
+    }
+    if (fr.t === "tpl") {
+      if (ch === "\\") { i += 2; continue; }
+      if (ch === "`") {
+        stack.pop(); prev = "value"; i++; continue;
+      }
+      if (ch === "$" && text[i + 1] === "{") {
+        stack.push({ t: "code", interp: true, depth: 0 });
+        i += 2; continue;
+      }
+      i++; continue;
+    }
+    if (fr.t === "re") {
+      if (ch === "\\") { i += 2; continue; }
+      if (ch === "[") {
+        stack.push({ t: "cc" }); i++; continue;
+      }
+      if (ch === "/") {
+        stack.pop(); i++;
+        while (i < n && /[a-z]/i.test(text[i])) i++;
+        prev = "value"; continue;
+      }
+      i++; continue;
+    }
+    if (fr.t === "cc") {
+      if (ch === "\\") { i += 2; continue; }
+      if (ch === "]") stack.pop();
+      i++; continue;
+    }
+    /* code frame */
+    if (ch === " " || ch === "\t" || ch === "\r" ||
+        ch === "\f" || ch === "\v") { i++; continue; }
+    if (ch === "/" && text[i + 1] === "/" &&
+        opts.lineComments) {
+      stack.push({ t: "lc" }); cur.leadOpen = false;
+      i += 2; continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      stack.push({ t: "bc" }); cur.leadOpen = false;
+      i += 2; continue;
+    }
+    if (ch === "'" || ch === '"') {
+      stack.push({ t: ch === "'" ? "sq" : "dq" });
+      cur.leadOpen = false; i++; continue;
+    }
+    if (ch === "`" && opts.templates) {
+      stack.push({ t: "tpl" }); cur.leadOpen = false;
+      i++; continue;
+    }
+    if (ch === "/" && opts.regex && prev !== "value") {
+      stack.push({ t: "re" }); cur.leadOpen = false;
+      i++; continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_$]/.test(text[j])) j++;
+      prev = FORMAT_JS_KEYWORDS[text.slice(i, j)]
+        ? "op" : "value";
+      cur.leadOpen = false; i = j; continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_.$]/.test(text[j])) j++;
+      prev = "value"; cur.leadOpen = false;
+      i = j; continue;
+    }
+    if ((ch === "+" && text[i + 1] === "+") ||
+        (ch === "-" && text[i + 1] === "-")) {
+      prev = "value"; cur.leadOpen = false;
+      i += 2; continue;
+    }
+    if (ch === "{") {
+      if (fr.interp) fr.depth++;
+      brace++; cur.opens++; prev = "op";
+      cur.leadOpen = false; i++; continue;
+    }
+    if (ch === "}") {
+      if (fr.interp && fr.depth === 0) {
+        stack.pop(); prev = "value"; i++; continue;
+      }
+      brace--;
+      if (brace < 0)
+        return fail("unbalanced braces (} with no {) - " +
+          "built-in formatter cannot tokenize this file");
+      cur.closes++;
+      if (cur.leadOpen) cur.lead++;
+      prev = "value"; i++; continue;
+    }
+    if (ch === "(") {
+      paren++; prev = "op"; cur.leadOpen = false;
+      i++; continue;
+    }
+    if (ch === ")") {
+      paren--;
+      if (paren < 0)
+        return fail("unbalanced parentheses - built-in " +
+          "formatter cannot tokenize this file");
+      prev = "value"; i++; continue;
+    }
+    if (ch === "[") {
+      brack++; prev = "op"; cur.leadOpen = false;
+      i++; continue;
+    }
+    if (ch === "]") {
+      brack--;
+      if (brack < 0)
+        return fail("unbalanced brackets - built-in " +
+          "formatter cannot tokenize this file");
+      prev = "value"; i++; continue;
+    }
+    prev = "op"; cur.leadOpen = false; i++;
+  }
+  lines.push(cur);
+  if (stack.length !== 1)
+    return fail("unterminated string, template or " +
+      "comment - built-in formatter cannot tokenize " +
+      "this file");
+  if (brace !== 0 || paren !== 0 || brack !== 0)
+    return fail("unbalanced braces, parentheses or " +
+      "brackets - built-in formatter cannot tokenize " +
+      "this file");
+  return { ok: true, lines };
+}
+/* Tokenize HTML line by line: tag nesting drives
+   the indent. Raw elements (script/style/pre/
+   textarea) and comments protect their content
+   lines byte for byte; embedded JS/CSS inside an
+   HTML file is NOT reformatted by the built-in.
+   Unbalanced or unmatched tags are a refusal. */
+function formatHtmlScan(text) {
+  const lines = [];
+  const newCur = (prot) => ({ prot: !!prot, opens: 0,
+    closes: 0, lead: 0, leadOpen: true });
+  let cur = newCur(false);
+  const stack = [];
+  let mode = "text"; // text | tag | comment | decl | raw
+  let rawName = "", tagName = "", tagClose = false,
+      tagQuote = "", tagLast = "";
+  const n = text.length;
+  let i = 0;
+  const fail = (reason) => ({ ok: false, reason });
+  while (i < n) {
+    const ch = text[i];
+    if (ch === "\n") {
+      lines.push(cur);
+      cur = newCur(mode === "raw" || mode === "comment");
+      i++;
+      continue;
+    }
+    if (mode === "comment") {
+      if (text.startsWith("-->", i)) {
+        mode = "text"; i += 3;
+      } else i++;
+      continue;
+    }
+    if (mode === "decl") {
+      if (ch === ">") mode = "text";
+      i++;
+      continue;
+    }
+    if (mode === "raw") {
+      if (ch === "<" &&
+          text.slice(i + 1, i + 2 + rawName.length)
+            .toLowerCase() === "/" + rawName &&
+          /[\s/>]/.test(text[i + 2 + rawName.length] || ">")) {
+        mode = "tag"; tagClose = true;
+        tagName = rawName; tagQuote = ""; tagLast = "";
+        i += 2 + rawName.length; continue;
+      }
+      i++;
+      continue;
+    }
+    if (mode === "tag") {
+      if (tagQuote) {
+        if (ch === tagQuote) tagQuote = "";
+        i++; continue;
+      }
+      if (ch === '"' || ch === "'") {
+        tagQuote = ch; i++; continue;
+      }
+      if (ch === ">") {
+        if (tagClose) {
+          cur.closes++;
+          if (cur.leadOpen) cur.lead++;
+          const at = stack.lastIndexOf(tagName);
+          if (at < 0)
+            return fail("closing tag </" + tagName +
+              "> with no matching open tag - built-in " +
+              "formatter cannot tokenize this file");
+          stack.length = at;
+          mode = "text";
+        } else {
+          cur.leadOpen = false;
+          const selfClose = tagLast === "/" ||
+            !!FORMAT_HTML_VOID[tagName];
+          if (!selfClose) {
+            cur.opens++;
+            stack.push(tagName);
+            if (FORMAT_HTML_RAW[tagName]) {
+              mode = "raw"; rawName = tagName;
+            } else mode = "text";
+          } else mode = "text";
+        }
+        i++; continue;
+      }
+      if (!/\s/.test(ch)) tagLast = ch;
+      i++; continue;
+    }
+    /* text mode */
+    if (ch === "<") {
+      if (text.startsWith("<!--", i)) {
+        mode = "comment"; i += 4; continue;
+      }
+      const c1 = text[i + 1] || "";
+      if (c1 === "!" || c1 === "?") {
+        mode = "decl"; i += 2; continue;
+      }
+      if (c1 === "/" && /[A-Za-z]/.test(text[i + 2] || "")) {
+        let j = i + 2;
+        while (j < n && /[A-Za-z0-9-]/.test(text[j])) j++;
+        tagName = text.slice(i + 2, j).toLowerCase();
+        tagClose = true; tagQuote = ""; tagLast = "";
+        mode = "tag"; i = j; continue;
+      }
+      if (/[A-Za-z]/.test(c1)) {
+        let j = i + 1;
+        while (j < n && /[A-Za-z0-9-]/.test(text[j])) j++;
+        tagName = text.slice(i + 1, j).toLowerCase();
+        tagClose = false; tagQuote = ""; tagLast = "";
+        mode = "tag"; i = j; continue;
+      }
+      cur.leadOpen = false; i++; continue;
+    }
+    if (!/\s/.test(ch)) cur.leadOpen = false;
+    i++;
+  }
+  lines.push(cur);
+  if (mode !== "text")
+    return fail("unterminated tag, comment or raw " +
+      "element - built-in formatter cannot tokenize " +
+      "this file");
+  if (stack.length)
+    return fail("unclosed <" + stack[stack.length - 1] +
+      "> tag - built-in formatter cannot tokenize " +
+      "this file");
+  return { ok: true, lines };
+}
+/* Shared re-indent: only leading whitespace (plus
+   trailing-whitespace trim) ever changes, and only
+   on lines the scan did not protect. Depth changes
+   apply AFTER the line's own display depth. */
+function formatReindent(text, scan, indent) {
+  const unit = formatIndentStr(indent);
+  const rawLines = text.split("\n");
+  let depth = 0;
+  const out = rawLines.map((raw, idx) => {
+    const info = scan.lines[idx];
+    const cr = raw.endsWith("\r") ? "\r" : "";
+    const body = cr ? raw.slice(0, -1) : raw;
+    let result;
+    if (!info || info.prot) result = raw;
+    else {
+      const content = body.replace(/\s+$/, "")
+        .replace(/^\s+/, "");
+      if (!content) result = cr;
+      else {
+        const d = Math.max(0, depth - info.lead);
+        result = unit.repeat(d) + content + cr;
+      }
+    }
+    if (info) depth += info.opens - info.closes;
+    return result;
+  });
+  return out.join("\n");
+}
+function formatBraceLanguage(text, lang, indent) {
+  const opts = lang === "css"
+    ? { lineComments: false, templates: false,
+        regex: false }
+    : { lineComments: true, templates: true,
+        regex: true };
+  const scan = formatBraceScan(text, opts);
+  if (!scan.ok) return scan;
+  return { ok: true,
+    text: formatReindent(text, scan, indent) };
+}
+/* Python line scanner: per line, whether it begins
+   inside a string (byte-preserve) and whether it
+   ends back in code (trailing whitespace is then
+   safe to trim). An unterminated single-line string
+   without a backslash continuation is a refusal. */
+function formatPythonScan(text) {
+  const rawLines = text.split("\n");
+  const lines = [];
+  let mode = "code", rawStr = false;
+  for (const line of rawLines) {
+    const inStr = mode !== "code";
+    let j = 0;
+    while (j < line.length) {
+      const ch = line[j];
+      if (mode === "comment") break;
+      if (mode === "code") {
+        if (ch === "#") { mode = "comment"; break; }
+        if (ch === "'" || ch === '"') {
+          let k = j - 1, prefix = "";
+          while (k >= 0 && /[A-Za-z]/.test(line[k])) {
+            prefix = line[k] + prefix; k--;
+          }
+          rawStr = !!FORMAT_PY_PREFIXES[
+            prefix.toLowerCase()];
+          const triple = line.slice(j, j + 3) ===
+            ch + ch + ch;
+          mode = triple
+            ? (ch === "'" ? "tsq" : "tdq")
+            : (ch === "'" ? "sq" : "dq");
+          j += triple ? 3 : 1; continue;
+        }
+        j++; continue;
+      }
+      const q = (mode === "sq" || mode === "tsq")
+        ? "'" : '"';
+      if (!rawStr && ch === "\\") { j += 2; continue; }
+      if (mode === "tsq" || mode === "tdq") {
+        if (line.startsWith(q + q + q, j)) {
+          mode = "code"; j += 3; continue;
+        }
+        j++; continue;
+      }
+      if (ch === q) { mode = "code"; j++; continue; }
+      j++;
+    }
+    const endsCode = mode === "code" ||
+      mode === "comment";
+    if (mode === "comment") mode = "code";
+    if (mode === "sq" || mode === "dq") {
+      let bs = 0, k = line.length - 1;
+      while (k >= 0 && line[k] === "\\") { bs++; k--; }
+      if (rawStr || bs % 2 === 0)
+        return { ok: false,
+          reason: "unterminated string literal - " +
+            "built-in formatter cannot tokenize " +
+            "this file" };
+      /* odd trailing backslashes: line continuation,
+         the string honestly continues next line. */
+    }
+    lines.push({ inStr, endsCode });
+  }
+  if (mode !== "code")
+    return { ok: false,
+      reason: "unterminated string literal - " +
+        "built-in formatter cannot tokenize this file" };
+  return { ok: true, lines };
+}
+function formatPythonBasic(text, indent) {
+  const scan = formatPythonScan(text);
+  if (!scan.ok) return scan;
+  const unit = formatIndentStr(indent);
+  const rawLines = text.split("\n");
+  const out = [];
+  let blanks = 0;
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const raw = rawLines[idx];
+    const info = scan.lines[idx];
+    if (info && info.inStr) {
+      out.push(raw); blanks = 0; continue;
+    }
+    const cr = raw.endsWith("\r") ? "\r" : "";
+    let body = cr ? raw.slice(0, -1) : raw;
+    const lead = /^[\t ]*/.exec(body)[0];
+    if (lead.indexOf("\t") >= 0)
+      body = lead.replace(/\t/g, unit) +
+        body.slice(lead.length);
+    if (!info || info.endsCode)
+      body = body.replace(/\s+$/, "");
+    if (body === "") {
+      blanks++;
+      if (blanks > 2) continue;
+      out.push(cr);
+      continue;
+    }
+    blanks = 0;
+    out.push(body + cr);
+  }
+  while (out.length &&
+         (out[out.length - 1] === "" ||
+          out[out.length - 1] === "\r"))
+    out.pop();
+  if (!out.length)
+    return { ok: true, text: text === "" ? "" : "\n" };
+  return { ok: true, text: out.join("\n") + "\n" };
+}
+function formatJsonBuiltin(text, indent) {
+  let value;
+  try { value = JSON.parse(text); }
+  catch (e) {
+    return { ok: false,
+      reason: "Invalid JSON: " + e.message };
+  }
+  return { ok: true, text: JSON.stringify(value, null,
+    formatIndentStr(indent)) + "\n" };
+}
+function builtinFormat(text, lang, indent) {
+  if (lang === "json")
+    return formatJsonBuiltin(text, indent);
+  if (lang === "javascript")
+    return formatBraceLanguage(text, "javascript",
+      indent);
+  if (lang === "css")
+    return formatBraceLanguage(text, "css", indent);
+  if (lang === "html") {
+    const scan = formatHtmlScan(text);
+    if (!scan.ok) return scan;
+    return { ok: true,
+      text: formatReindent(text, scan, indent) };
+  }
+  if (lang === "python")
+    return formatPythonBasic(text, indent);
+  return { ok: false,
+    reason: "the built-in formatter does not cover " +
+      (lang || "this file type") };
+}
+function ghostFormatText(path, text, indent) {
+  const lang = builtinFormatLang(path);
+  if (!lang)
+    return { ok: false, lang: null,
+      tool: BUILTIN_FORMAT_TOOL,
+      reason: "no built-in formatter for this " +
+        "file type" };
+  const r = builtinFormat(text, lang, indent);
+  r.lang = lang;
+  r.tool = BUILTIN_FORMAT_TOOL;
+  return r;
+}
+try { window.__ghostFormat = { BUILTIN_FORMAT_TOOL,
+  builtinFormatLang, builtinFormat, ghostFormatText }; }
+catch (e) {}
+/*@@FORMAT-END@@*/
+
 /* Large-mode indicator + current-doc helpers. These
    live OUTSIDE the pure block above because they touch
    the DOM and the live view. updateLargeChip() is
@@ -1816,7 +2376,45 @@ async function saveFile() {
         catch (e) {}
       }
       setSaveState("saved + formatted ✓ " +
+        (d.tool || "external tool") + " " +
         new Date().toLocaleTimeString());
+    } else {
+      /* v3.33.0: the server had no formatter for
+         this file (always true on Android) - the
+         built-in formatter is the format-on-save
+         path there. One dispatch (one undo step),
+         then the formatted text is written back so
+         disk and editor agree and the file stays
+         saved. A refusal or a no-change result
+         leaves the plain save standing. */
+      const curText = view.state.doc.toString();
+      const res = ghostFormatText(currentFile, curText,
+        settings.indent);
+      if (res.ok && res.text !== curText) {
+        const pos = Math.min(view.state.selection.main.head,
+                             res.text.length);
+        accepting = true;
+        view.dispatch({ changes: {
+          from: 0, to: view.state.doc.length,
+          insert: res.text },
+          selection: { anchor: pos } });
+        accepting = false;
+        await fetch("/api/file", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            path: currentFile, content: res.text }),
+        });
+        dirty = false;
+        tabDirty.set(currentFile, false);
+        tabStates.set(currentFile, view.state);
+        renderTabs();
+        try { localStorage.removeItem(draftKey(currentFile)); }
+        catch (e) {}
+        setSaveState("saved + formatted ✓ " +
+          BUILTIN_FORMAT_TOOL + " " +
+          new Date().toLocaleTimeString());
+      }
     }
   }
   refreshTodoChip();
@@ -12938,7 +13536,36 @@ async function formatCurrentFile() {
   const d = await postJson("/api/format", { path: currentFile });
   if (d.error) { alert(d.error); return; }
   if (!d.formatted) {
-    alert(d.reason || "No formatter available for this file.");
+    /* v3.33.0: no external formatter handled it
+       (always the case on Android) - fall back to
+       the built-in formatter on the editor document.
+       One full-document dispatch, so one undo step;
+       the result is written back so the file on
+       disk matches, like the external path. */
+    const res = ghostFormatText(currentFile,
+      view.state.doc.toString(), settings.indent);
+    if (!res.ok) {
+      alert(res.reason || d.reason ||
+        "No formatter available for this file.");
+      return;
+    }
+    if (res.text === view.state.doc.toString()) {
+      setSaveState("already formatted ✓ " +
+        BUILTIN_FORMAT_TOOL);
+      return;
+    }
+    accepting = true;
+    view.dispatch({ changes: {
+      from: 0, to: view.state.doc.length, insert: res.text } });
+    accepting = false;
+    await fetch("/api/file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: currentFile, content: res.text }),
+    });
+    setSaveState("formatted ✓ " + BUILTIN_FORMAT_TOOL +
+      " " + new Date().toLocaleTimeString());
     return;
   }
   const r = await fetch("/api/file?path=" +
@@ -12949,7 +13576,8 @@ async function formatCurrentFile() {
     view.dispatch({ changes: {
       from: 0, to: view.state.doc.length, insert: fd.content } });
     accepting = false;
-    setSaveState("formatted ✓ " + new Date().toLocaleTimeString());
+    setSaveState("formatted ✓ " + (d.tool || "external tool") +
+      " " + new Date().toLocaleTimeString());
   }
 }
 
