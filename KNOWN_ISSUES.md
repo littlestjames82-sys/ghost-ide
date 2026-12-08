@@ -104,6 +104,33 @@ we know about, stated plainly - most are trade-offs, not surprises.
   system stack behind them. The prose font pick restyles
   the docs/markdown preview only; chat keeps its own font
   setting.
+- Plugin gallery (v3.46.0): Tools → Plugins now opens with
+  a gallery of the plugins bundled with the app (today:
+  Word Count Pro and JSON Toolbox, the samples that ship
+  in plugin-samples/). Entries are built by parsing the
+  bundled plugins' real manifests, and each Install asks
+  first, listing the commands the manifest declares and
+  the GhostIDE API capabilities the plugin's own code
+  actually uses (derived by scanning plugin.js for its
+  ghost.* calls), plus the trust lines below. The gallery
+  is bundled and offline in this build - nothing is
+  fetched from anywhere; remote gallery sources are a
+  future item, not a hidden feature. The trust model is
+  the plugin system's own, unchanged: a plugin runs in a
+  sandboxed iframe (opaque origin, no access to the IDE
+  page) and can act only through the ghost API (workspace
+  files, the open file, the local model, its own panel);
+  file writes go through the normal save path. It is NOT
+  a network sandbox - a plugin could still load remote
+  content - so only install plugins you trust. Two failure
+  behaviours changed for the better: a plugin whose
+  manifest is malformed is now listed as failed with the
+  real reason instead of being skipped in silence, and a
+  plugin that throws while loading is shown the error,
+  parked disabled, and registers no commands; the IDE and
+  other plugins are unaffected either way. Hand-copied
+  plugins in plugins/<name>/ keep working exactly as
+  before and are managed in the same panel.
 
 ## Context
 - Project slices come from GhostSlice estimates (calibrated, not an

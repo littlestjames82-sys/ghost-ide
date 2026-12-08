@@ -27077,6 +27077,182 @@ async function openBackup() {
 }
 $("toolBackup").onclick = openBackup;
 
+/*@@PLUGINGALLERY@@*/
+/* ---------------- v3.46.0: plugin gallery ----------------
+   Pure decisions behind the bundled gallery in the Plugins
+   panel. The gallery is the set of plugins bundled with the
+   app (SAMPLE_PLUGINS below, kept byte-identical to the
+   plugin-samples/ folders in the repo - a harness pins
+   that). Entries are built by PARSING those real manifests
+   at run time, never from a hand-maintained list, so the
+   gallery cannot drift from what would actually install.
+   Installing writes the sample's own plugin.json +
+   plugin.js into plugins/<id>/ through the normal save
+   path, after a confirm that lists what the plugin can do.
+   Capabilities are derived, not declared: the command list
+   comes from the manifest's actions and the API lines come
+   from scanning plugin.js for the ghost.* calls it really
+   makes. No network anywhere in this block: the gallery is
+   bundled and offline by design; remote gallery sources
+   are a future item, deliberately not built here.
+   Trust, stated the way PLUGINS.md states it: a plugin
+   runs in a sandboxed iframe (opaque origin, no access to
+   this page) and can only act through the ghost API below.
+   The sandbox is NOT a network sandbox - a plugin could
+   still load remote content - so the install confirm says
+   "only install plugins you trust" out loud. */
+const PG_TRUST_TEXT = "It runs in a sandboxed frame and can "
+  + "only act through the GhostIDE API - it cannot reach "
+  + "the IDE page or the app's own data. It is not cut off "
+  + "from the network, though: a plugin could still load "
+  + "remote content. Only install plugins you trust, like "
+  + "any other code you run.";
+const PG_API_CAPS = [
+  ["ghost.files.list", "list the files in your workspace"],
+  ["ghost.files.read", "read files in your workspace"],
+  ["ghost.files.write", "write files in your workspace "
+    + "(through the normal save path, so writes land in "
+    + "Local History)"],
+  ["ghost.editor.current", "read the open file"],
+  ["ghost.editor.selection", "read your current selection"],
+  ["ghost.editor.insert", "insert text into the open file"],
+  ["ghost.editor.open", "open files in the editor"],
+  ["ghost.ask", "ask the built-in local model questions"],
+  ["ghost.ui.show", "show its own panel"],
+  ["ghost.ui.notify", "post messages to the chat log"],
+];
+function pgParseManifest(text) {
+  let man;
+  try { man = JSON.parse(text); }
+  catch (e) {
+    return { ok: false,
+      error: "plugin.json is not valid JSON: " + e.message };
+  }
+  if (!man || typeof man !== "object"
+      || Array.isArray(man))
+    return { ok: false,
+      error: "plugin.json is not a manifest object" };
+  if (typeof man.id !== "string"
+      || !/^[a-z0-9][a-z0-9-]*$/.test(man.id))
+    return { ok: false,
+      error: "manifest id is missing or invalid" };
+  const actions = Array.isArray(man.actions)
+    ? man.actions : [];
+  for (const a of actions) {
+    if (!a || typeof a.id !== "string"
+        || typeof a.title !== "string")
+      return { ok: false,
+        error: "a manifest action is missing its id/title" };
+  }
+  return { ok: true, manifest: {
+    id: man.id,
+    name: (typeof man.name === "string" && man.name)
+      ? man.name : man.id,
+    version: (typeof man.version === "string")
+      ? man.version : "",
+    author: (typeof man.author === "string" && man.author)
+      ? man.author : "Unknown author",
+    description: (typeof man.description === "string")
+      ? man.description : "",
+    actions: actions.map((a) => ({ id: a.id, title: a.title })),
+  } };
+}
+function pgCapabilities(manifest, code) {
+  const caps = [];
+  for (const a of (manifest && manifest.actions) || [])
+    caps.push("Adds the command \u201C" + a.title + "\u201D");
+  const src = String(code || "");
+  for (const pair of PG_API_CAPS)
+    if (src.includes(pair[0])) caps.push("Can " + pair[1]);
+  if (!caps.length)
+    caps.push("Declares no commands and uses none of the "
+      + "GhostIDE API");
+  return caps;
+}
+function pgGalleryEntries(samples, installed, disabledIds) {
+  const byId = {};
+  for (const p of installed || []) byId[p.id] = p;
+  const dis = disabledIds || [];
+  const out = [];
+  for (const s of samples || []) {
+    const parsed = pgParseManifest(s.manifest);
+    if (!parsed.ok) {
+      out.push({ id: s.id || "?", state: "broken",
+        error: parsed.error, name: s.id || "?",
+        version: "", author: "", description: "",
+        actions: [] });
+      continue;
+    }
+    const m = parsed.manifest;
+    const inst = byId[m.id];
+    let state = "not-installed";
+    let error = null;
+    if (inst && inst.loadError) {
+      state = "failed"; error = inst.loadError;
+    } else if (inst) {
+      state = dis.includes(m.id) ? "disabled" : "enabled";
+    }
+    out.push({ id: m.id, name: m.name, version: m.version,
+      author: m.author, description: m.description,
+      actions: m.actions, state: state, error: error });
+  }
+  return out;
+}
+function pgInstallPlan(sample) {
+  const parsed = pgParseManifest(sample.manifest);
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  const base = "plugins/" + parsed.manifest.id;
+  return { ok: true, files: [
+    { path: base + "/plugin.json", content: sample.manifest },
+    { path: base + "/plugin.js", content: sample.code },
+  ] };
+}
+function pgConfirmText(entry, caps) {
+  const lines = [];
+  lines.push("Install " + entry.name
+    + (entry.version ? " v" + entry.version : "")
+    + " by " + entry.author + "?");
+  if (entry.description) lines.push(entry.description);
+  lines.push("");
+  lines.push("It can:");
+  for (const c of caps) lines.push("- " + c);
+  lines.push("");
+  lines.push(PG_TRUST_TEXT);
+  return lines.join("\n");
+}
+function pgRegisterCommands(list) {
+  const out = [];
+  for (const p of list || []) {
+    if (!p.enabled || p.loadError) continue;
+    for (const a of p.actions || [])
+      out.push({ title: (a.title || a.id)
+        + " (" + p.name + ")",
+        pluginId: p.id, actionId: a.id });
+  }
+  return out;
+}
+function pgLoadOutcome(events) {
+  let sawReady = false, actionError = null;
+  for (const ev of events || []) {
+    if (!ev) continue;
+    if (ev.type === "error" && !ev.booted && !sawReady)
+      return { state: "failed",
+        error: String(ev.message
+          || "plugin failed to load") };
+    if (ev.type === "ready") sawReady = true;
+    if (ev.type === "error" && ev.booted)
+      actionError = String(ev.message || "");
+  }
+  if (sawReady)
+    return { state: "loaded", actionError: actionError };
+  return { state: "pending" };
+}
+window.__ghostPluginGallery = {
+  PG_TRUST_TEXT, PG_API_CAPS, pgParseManifest,
+  pgCapabilities, pgGalleryEntries, pgInstallPlan,
+  pgConfirmText, pgRegisterCommands, pgLoadOutcome };
+/*@@PLUGINGALLERY-END@@*/
+
 /* ---------------- Roadmap G15: plugin system ----------------
    A plugin is a folder in plugins/<id>/ holding
    plugin.json (manifest: name, version, description,
@@ -27098,6 +27274,7 @@ $("toolBackup").onclick = openBackup;
    out of plugin.js - it would end the sandbox document. */
 const PLUGIN_DIR = "plugins";
 let plugins = [];
+let pluginFailures = [];
 let pluginCommands = [];
 let activePlugin = null;
 
@@ -27110,6 +27287,7 @@ const PLUGIN_CSS = "body{font-family:system-ui,sans-serif;"
 
 const PLUGIN_SHIM = `
 var __id = 0, __pending = {}, __handlers = {};
+var __booted = false;
 function __call(method, args) {
   return new Promise(function (resolve, reject) {
     var id = ++__id;
@@ -27165,15 +27343,17 @@ var ghost = {
   }
 };
 window.addEventListener("error", function (e) {
+  parent.postMessage({ kind: "plugin-error",
+    message: e.message, booted: __booted }, "*");
   __call("ui.notify", ["Plugin error: " + e.message]);
 });
 `;
 
 const SAMPLE_PLUGINS = [
   { id: "word-count-pro",
-    manifest: "{\"actions\":[{\"id\":\"count\",\"title\":\"Word count (pro)\"}],\"description\":\"Word, character and line counts with top words and reading time, for the current file or selection.\",\"id\":\"word-count-pro\",\"name\":\"Word Count Pro\",\"version\":\"1.0.0\"}", code: "// Word Count Pro - a GhostIDE sample plugin.\n// Counts the current selection, or the whole open file,\n// and shows a small report in the plugin panel.\nfunction esc(s) {\n  return String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\");\n}\n\nghost.onAction(\"count\", async function () {\n  var sel = await ghost.editor.selection();\n  var cur = await ghost.editor.current();\n  if (!cur) {\n    await ghost.ui.notify(\"Open a file first.\");\n    return;\n  }\n  var usingSel = !!(sel && sel.trim());\n  var text = usingSel ? sel : cur.content;\n  var label = (usingSel ? \"selection in \" : \"\") + cur.path;\n  var words = text.toLowerCase().match(/[a-z0-9']+/g) || [];\n  var freq = {};\n  words.forEach(function (w) { freq[w] = (freq[w] || 0) + 1; });\n  var top = Object.keys(freq)\n    .sort(function (a, b) { return freq[b] - freq[a]; })\n    .slice(0, 5);\n  var lines = text ? text.split(\"\\n\").length : 0;\n  var minutes = Math.max(1, Math.round(words.length / 200));\n  var topRows = top.map(function (w) {\n    return \"<tr><td>\" + esc(w) + \"</td><td>\" + freq[w]\n      + \"</td></tr>\";\n  }).join(\"\");\n  document.body.innerHTML =\n    \"<h3>Word Count Pro</h3>\"\n    + \"<p class='dim'>\" + esc(label) + \"</p>\"\n    + \"<table>\"\n    + \"<tr><td>Words</td><td><b>\" + words.length\n    + \"</b></td></tr>\"\n    + \"<tr><td>Characters</td><td><b>\" + text.length\n    + \"</b></td></tr>\"\n    + \"<tr><td>Lines</td><td><b>\" + lines + \"</b></td></tr>\"\n    + \"<tr><td>Reading time</td><td><b>~\" + minutes\n    + \" min</b></td></tr>\"\n    + \"</table>\"\n    + \"<h4>Top words</h4><table>\" + topRows + \"</table>\";\n  await ghost.ui.show();\n});\n" },
+    manifest: "{\"actions\":[{\"id\":\"count\",\"title\":\"Word count (pro)\"}],\"author\":\"Ghost Developer Studio\",\"description\":\"Word, character and line counts with top words and reading time, for the current file or selection.\",\"id\":\"word-count-pro\",\"name\":\"Word Count Pro\",\"version\":\"1.0.0\"}", code: "// Word Count Pro - a GhostIDE sample plugin.\n// Counts the current selection, or the whole open file,\n// and shows a small report in the plugin panel.\nfunction esc(s) {\n  return String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\");\n}\n\nghost.onAction(\"count\", async function () {\n  var sel = await ghost.editor.selection();\n  var cur = await ghost.editor.current();\n  if (!cur) {\n    await ghost.ui.notify(\"Open a file first.\");\n    return;\n  }\n  var usingSel = !!(sel && sel.trim());\n  var text = usingSel ? sel : cur.content;\n  var label = (usingSel ? \"selection in \" : \"\") + cur.path;\n  var words = text.toLowerCase().match(/[a-z0-9']+/g) || [];\n  var freq = {};\n  words.forEach(function (w) { freq[w] = (freq[w] || 0) + 1; });\n  var top = Object.keys(freq)\n    .sort(function (a, b) { return freq[b] - freq[a]; })\n    .slice(0, 5);\n  var lines = text ? text.split(\"\\n\").length : 0;\n  var minutes = Math.max(1, Math.round(words.length / 200));\n  var topRows = top.map(function (w) {\n    return \"<tr><td>\" + esc(w) + \"</td><td>\" + freq[w]\n      + \"</td></tr>\";\n  }).join(\"\");\n  document.body.innerHTML =\n    \"<h3>Word Count Pro</h3>\"\n    + \"<p class='dim'>\" + esc(label) + \"</p>\"\n    + \"<table>\"\n    + \"<tr><td>Words</td><td><b>\" + words.length\n    + \"</b></td></tr>\"\n    + \"<tr><td>Characters</td><td><b>\" + text.length\n    + \"</b></td></tr>\"\n    + \"<tr><td>Lines</td><td><b>\" + lines + \"</b></td></tr>\"\n    + \"<tr><td>Reading time</td><td><b>~\" + minutes\n    + \" min</b></td></tr>\"\n    + \"</table>\"\n    + \"<h4>Top words</h4><table>\" + topRows + \"</table>\";\n  await ghost.ui.show();\n});\n" },
   { id: "json-toolbox",
-    manifest: "{\"actions\":[{\"id\":\"format\",\"title\":\"JSON: format\"},{\"id\":\"minify\",\"title\":\"JSON: minify\"},{\"id\":\"validate\",\"title\":\"JSON: validate\"}],\"description\":\"Format, minify and validate JSON in the current file or selection.\",\"id\":\"json-toolbox\",\"name\":\"JSON Toolbox\",\"version\":\"1.0.0\"}", code: "// JSON Toolbox - a GhostIDE sample plugin.\n// Format, minify and validate the current selection,\n// or the whole open file.\nfunction esc(s) {\n  return String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\");\n}\n\nasync function target() {\n  var sel = await ghost.editor.selection();\n  var cur = await ghost.editor.current();\n  if (!cur) {\n    await ghost.ui.notify(\"Open a JSON file first.\");\n    return null;\n  }\n  var usingSel = !!(sel && sel.trim());\n  return {\n    cur: cur,\n    usingSel: usingSel,\n    text: usingSel ? sel : cur.content,\n  };\n}\n\nasync function apply(t, newText) {\n  if (t.usingSel) {\n    await ghost.editor.insert(newText);\n  } else {\n    await ghost.files.write(t.cur.path, newText);\n  }\n}\n\nghost.onAction(\"format\", async function () {\n  var t = await target();\n  if (!t) return;\n  try {\n    var v = JSON.parse(t.text);\n    await apply(t, JSON.stringify(v, null, 2));\n    await ghost.ui.notify(\"JSON formatted.\");\n  } catch (e) {\n    await ghost.ui.notify(\"Invalid JSON: \" + e.message);\n  }\n});\n\nghost.onAction(\"minify\", async function () {\n  var t = await target();\n  if (!t) return;\n  try {\n    var v = JSON.parse(t.text);\n    await apply(t, JSON.stringify(v));\n    await ghost.ui.notify(\"JSON minified.\");\n  } catch (e) {\n    await ghost.ui.notify(\"Invalid JSON: \" + e.message);\n  }\n});\n\nghost.onAction(\"validate\", async function () {\n  var t = await target();\n  if (!t) return;\n  try {\n    JSON.parse(t.text);\n    document.body.innerHTML =\n      \"<h3>JSON Toolbox</h3><p>Valid JSON \u2713</p>\"\n      + \"<p class='dim'>\" + esc(t.cur.path) + \"</p>\";\n  } catch (e) {\n    document.body.innerHTML =\n      \"<h3>JSON Toolbox</h3><p>Invalid JSON:</p>\"\n      + \"<pre>\" + esc(e.message) + \"</pre>\"\n      + \"<p class='dim'>\" + esc(t.cur.path) + \"</p>\";\n  }\n  await ghost.ui.show();\n});\n" },
+    manifest: "{\"actions\":[{\"id\":\"format\",\"title\":\"JSON: format\"},{\"id\":\"minify\",\"title\":\"JSON: minify\"},{\"id\":\"validate\",\"title\":\"JSON: validate\"}],\"author\":\"Ghost Developer Studio\",\"description\":\"Format, minify and validate JSON in the current file or selection.\",\"id\":\"json-toolbox\",\"name\":\"JSON Toolbox\",\"version\":\"1.0.0\"}", code: "// JSON Toolbox - a GhostIDE sample plugin.\n// Format, minify and validate the current selection,\n// or the whole open file.\nfunction esc(s) {\n  return String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\");\n}\n\nasync function target() {\n  var sel = await ghost.editor.selection();\n  var cur = await ghost.editor.current();\n  if (!cur) {\n    await ghost.ui.notify(\"Open a JSON file first.\");\n    return null;\n  }\n  var usingSel = !!(sel && sel.trim());\n  return {\n    cur: cur,\n    usingSel: usingSel,\n    text: usingSel ? sel : cur.content,\n  };\n}\n\nasync function apply(t, newText) {\n  if (t.usingSel) {\n    await ghost.editor.insert(newText);\n  } else {\n    await ghost.files.write(t.cur.path, newText);\n  }\n}\n\nghost.onAction(\"format\", async function () {\n  var t = await target();\n  if (!t) return;\n  try {\n    var v = JSON.parse(t.text);\n    await apply(t, JSON.stringify(v, null, 2));\n    await ghost.ui.notify(\"JSON formatted.\");\n  } catch (e) {\n    await ghost.ui.notify(\"Invalid JSON: \" + e.message);\n  }\n});\n\nghost.onAction(\"minify\", async function () {\n  var t = await target();\n  if (!t) return;\n  try {\n    var v = JSON.parse(t.text);\n    await apply(t, JSON.stringify(v));\n    await ghost.ui.notify(\"JSON minified.\");\n  } catch (e) {\n    await ghost.ui.notify(\"Invalid JSON: \" + e.message);\n  }\n});\n\nghost.onAction(\"validate\", async function () {\n  var t = await target();\n  if (!t) return;\n  try {\n    JSON.parse(t.text);\n    document.body.innerHTML =\n      \"<h3>JSON Toolbox</h3><p>Valid JSON \u2713</p>\"\n      + \"<p class='dim'>\" + esc(t.cur.path) + \"</p>\";\n  } catch (e) {\n    document.body.innerHTML =\n      \"<h3>JSON Toolbox</h3><p>Invalid JSON:</p>\"\n      + \"<pre>\" + esc(e.message) + \"</pre>\"\n      + \"<p class='dim'>\" + esc(t.cur.path) + \"</p>\";\n  }\n  await ghost.ui.show();\n});\n" },
 ];
 
 function pluginsDisabled() {
@@ -27195,6 +27375,7 @@ async function discoverPlugins() {
   const host = $("pluginFrameHost");
   host.innerHTML = "";
   plugins = [];
+  pluginFailures = [];
   pluginCommands = [];
   activePlugin = null;
   $("pluginPanel").classList.add("hidden");
@@ -27212,25 +27393,49 @@ async function discoverPlugins() {
   }
   const disabled = pluginsDisabled();
   for (const dir of dirs) {
+    const base = PLUGIN_DIR + "/" + dir;
     try {
-      const base = PLUGIN_DIR + "/" + dir;
       const mj = await (await fetch("/api/file?path="
         + encodeURIComponent(base + "/plugin.json"))).json();
-      if (mj.error) continue;
-      const man = JSON.parse(mj.content);
+      if (mj.error) {
+        pluginFailures.push({ dir: base,
+          error: "plugin.json: " + mj.error });
+        continue;
+      }
+      /* v3.46.0: a malformed plugin is no longer skipped
+         in silence - it is recorded with the real reason
+         and listed in the Plugins panel as failed. It
+         never reaches a frame, so it cannot touch boot
+         or any other plugin. */
+      const parsed = pgParseManifest(mj.content);
+      if (!parsed.ok) {
+        pluginFailures.push({ dir: base,
+          error: parsed.error });
+        continue;
+      }
       const jj = await (await fetch("/api/file?path="
         + encodeURIComponent(base + "/plugin.js"))).json();
-      if (jj.error) continue;
+      if (jj.error) {
+        pluginFailures.push({ dir: base,
+          error: "plugin.js: " + jj.error });
+        continue;
+      }
+      const man = parsed.manifest;
       const id = man.id || dir;
       plugins.push({
         id: id, name: man.name || id,
         version: man.version || "",
+        author: man.author || "",
         description: man.description || "",
         actions: Array.isArray(man.actions) ? man.actions : [],
         dir: base, js: jj.content,
         enabled: !disabled.includes(id), frame: null,
+        loadError: null, loadEvents: [],
       });
-    } catch (e) { /* malformed plugin: skipped */ }
+    } catch (e) {
+      pluginFailures.push({ dir: base,
+        error: String((e && e.message) || e) });
+    }
   }
   for (const p of plugins) if (p.enabled) makePluginFrame(p);
   renderPluginTools();
@@ -27245,6 +27450,9 @@ function makePluginFrame(p) {
     + "<style>" + PLUGIN_CSS + "</style></head><body>"
     + "<script>" + PLUGIN_SHIM + "<\/script>"
     + "<script>" + p.js + "<\/script>"
+    + "<script>__booted = true;"
+    + " parent.postMessage({ kind: \"plugin-ready\" },"
+    + " \"*\");<\/script>"
     + "</body></html>";
   $("pluginFrameHost").appendChild(f);
   p.frame = f;
@@ -27255,6 +27463,33 @@ window.addEventListener("message", async (ev) => {
     x.frame && x.frame.contentWindow === ev.source);
   if (!p) return;
   const m = ev.data || {};
+  if (m.kind === "plugin-ready"
+      || m.kind === "plugin-error") {
+    /* v3.46.0: load tracking. An error reported before
+       the plugin's own boot completed means the plugin
+       failed to load: show the real error, park it
+       disabled, and keep the IDE and every other plugin
+       untouched. Errors after boot are the plugin's own
+       runtime errors and keep the old notify path. */
+    p.loadEvents = p.loadEvents || [];
+    p.loadEvents.push(m.kind === "plugin-ready"
+      ? { type: "ready" }
+      : { type: "error", message: m.message,
+          booted: !!m.booted });
+    const out = pgLoadOutcome(p.loadEvents);
+    if (out.state === "failed" && p.enabled) {
+      p.loadError = out.error;
+      p.enabled = false;
+      setPluginDisabled(p.id, true);
+      renderPluginTools();
+      addMsg("SYSTEM", "🔌 " + p.name
+        + " failed to load and was disabled: " + out.error);
+      if (!$("todoPanel").classList.contains("hidden")
+          && $("todoTitle").textContent === "Plugins")
+        openPlugins();
+    }
+    return;
+  }
   if (m.kind !== "rpc") return;
   try {
     const value = await pluginRpc(p, m.method, m.args || []);
@@ -27366,25 +27601,98 @@ function renderPluginTools() {
   const grid = $("toolPlugins");
   grid.innerHTML = "";
   pluginCommands = [];
-  for (const p of plugins) {
-    if (!p.enabled) continue;
-    for (const a of p.actions) {
-      const b = document.createElement("button");
-      b.textContent = "🔌 " + (a.title || a.id);
-      b.onclick = () => {
-        hideTools();
-        runPluginAction(p, a.id);
-      };
-      grid.appendChild(b);
-      pluginCommands.push({
-        title: (a.title || a.id) + " (" + p.name + ")",
-        run: () => runPluginAction(p, a.id),
-      });
-    }
+  /* v3.46.0: the registration list comes from the pure
+     gallery block, so the harness drives the exact logic
+     that fills the Tools grid and the command palette -
+     a disabled or load-failed plugin registers nothing. */
+  for (const c of pgRegisterCommands(plugins)) {
+    const p = plugins.find((x) => x.id === c.pluginId);
+    if (!p) continue;
+    const a = (p.actions || []).find(
+      (x) => x.id === c.actionId) || { id: c.actionId };
+    const b = document.createElement("button");
+    b.textContent = "🔌 " + (a.title || a.id);
+    b.onclick = () => {
+      hideTools();
+      runPluginAction(p, a.id);
+    };
+    grid.appendChild(b);
+    pluginCommands.push({
+      title: c.title,
+      run: () => runPluginAction(p, a.id),
+    });
   }
   if (!grid.children.length)
     grid.innerHTML = '<span class="dim">No plugins yet. '
-      + "Manage plugins… installs the samples.</span>";
+      + "Manage plugins… opens the gallery.</span>";
+}
+
+async function togglePlugin(p) {
+  setPluginDisabled(p.id, p.enabled);
+  await openPlugins();
+}
+
+async function removePlugin(p) {
+  if (!confirm("Remove plugin " + p.name
+      + "? Its folder is deleted.")) return;
+  const d = await postJson("/api/file/delete",
+    { path: p.dir });
+  if (d.error) { alert(d.error); return; }
+  setPluginDisabled(p.id, false);
+  await openPlugins();
+}
+
+async function installGalleryPlugin(sample) {
+  /* The confirm IS the safety step: it lists the
+     commands the manifest declares and every GhostIDE
+     API capability the plugin's own code uses, plus the
+     trust lines, before a single byte is written.
+     Cancelling writes nothing. */
+  const entry = pgGalleryEntries([sample], [], [])[0];
+  const parsed = pgParseManifest(sample.manifest);
+  if (!parsed.ok) { alert(parsed.error); return; }
+  const caps = pgCapabilities(parsed.manifest, sample.code);
+  if (!confirm(pgConfirmText(entry, caps))) return;
+  const plan = pgInstallPlan(sample);
+  if (!plan.ok) { alert(plan.error); return; }
+  for (const f of plan.files) {
+    const d = await postJson("/api/file",
+      { path: f.path, content: f.content });
+    if (d.error) {
+      alert("Install failed: " + d.error);
+      return;
+    }
+  }
+  addMsg("SYSTEM", "🔌 " + entry.name + " installed from "
+    + "the gallery. Its actions are in Tools, Plugins.");
+  await openPlugins();
+}
+
+function pluginRow(box, labelText, subText, buttons) {
+  const row = document.createElement("div");
+  row.className = "findRow";
+  const label = document.createElement("span");
+  label.textContent = labelText;
+  row.appendChild(label);
+  if (subText) {
+    const sub = document.createElement("span");
+    sub.className = "dim";
+    sub.textContent = subText;
+    row.appendChild(sub);
+  }
+  for (const b of buttons) row.appendChild(b);
+  box.appendChild(row);
+  return row;
+}
+
+function pluginBtn(text, fn) {
+  const b = document.createElement("button");
+  b.textContent = text;
+  b.onclick = async (ev) => {
+    ev.stopPropagation();
+    await fn();
+  };
+  return b;
 }
 
 async function openPlugins() {
@@ -27403,58 +27711,80 @@ async function openPlugins() {
     + "sandbox with only the GhostIDE API. Remove deletes "
     + "the folder for good.";
   box.appendChild(note);
-  for (const p of plugins) {
-    const row = document.createElement("div");
-    row.className = "findRow";
-    const label = document.createElement("span");
-    label.textContent = "🔌 " + p.name
-      + (p.version ? " v" + p.version : "")
-      + (p.enabled ? "" : " (disabled)")
-      + (p.description ? " - " + p.description : "");
-    row.appendChild(label);
-    const tgl = document.createElement("button");
-    tgl.textContent = p.enabled ? "Disable" : "Enable";
-    tgl.onclick = async (ev) => {
-      ev.stopPropagation();
-      setPluginDisabled(p.id, p.enabled);
-      await openPlugins();
-    };
-    row.appendChild(tgl);
-    const rm = document.createElement("button");
-    rm.textContent = "Remove";
-    rm.onclick = async (ev) => {
-      ev.stopPropagation();
-      if (!confirm("Remove plugin " + p.name
-          + "? Its folder is deleted.")) return;
-      const d = await postJson("/api/file/delete",
-        { path: p.dir });
-      if (d.error) { alert(d.error); return; }
-      setPluginDisabled(p.id, false);
-      await openPlugins();
-    };
-    row.appendChild(rm);
-    box.appendChild(row);
-  }
-  const inst = document.createElement("div");
-  inst.className = "findRow";
-  inst.textContent = "⬇ Install the sample plugins "
-    + "(Word Count Pro, JSON Toolbox)";
-  inst.onclick = async () => {
-    for (const s of SAMPLE_PLUGINS) {
-      let d = await postJson("/api/file", {
-        path: PLUGIN_DIR + "/" + s.id + "/plugin.json",
-        content: s.manifest });
-      if (d.error) { alert(d.error); return; }
-      d = await postJson("/api/file", {
-        path: PLUGIN_DIR + "/" + s.id + "/plugin.js",
-        content: s.code });
-      if (d.error) { alert(d.error); return; }
+
+  /* v3.46.0 gallery: the plugins bundled with the app,
+     listed by parsing their real manifests. Offline by
+     design - nothing is fetched; remote gallery sources
+     are a future item. */
+  const gHead = document.createElement("div");
+  gHead.className = "dim";
+  gHead.textContent = "Gallery — bundled with GhostIDE "
+    + "(works offline; nothing is downloaded)";
+  box.appendChild(gHead);
+  const entries = pgGalleryEntries(SAMPLE_PLUGINS, plugins,
+    pluginsDisabled());
+  for (const e of entries) {
+    const sample = SAMPLE_PLUGINS.find(
+      (s) => s.id === e.id);
+    const inst = plugins.find((x) => x.id === e.id);
+    const stateText = e.state === "not-installed"
+      ? " (not installed)"
+      : e.state === "disabled" ? " (disabled)"
+      : e.state === "failed"
+        ? " (failed to load: " + e.error + ")"
+        : "";
+    const cmds = (e.actions || []).map((a) => a.title)
+      .join(", ");
+    const btns = [];
+    if (e.state === "not-installed" && sample)
+      btns.push(pluginBtn("Install…",
+        () => installGalleryPlugin(sample)));
+    if (inst && e.state !== "not-installed") {
+      btns.push(pluginBtn(
+        inst.enabled ? "Disable" : "Enable",
+        () => togglePlugin(inst)));
+      btns.push(pluginBtn("Remove",
+        () => removePlugin(inst)));
     }
-    await openPlugins();
-    addMsg("SYSTEM", "🔌 Sample plugins installed. "
-      + "Their actions are in Tools, Plugins.");
-  };
-  box.appendChild(inst);
+    pluginRow(box,
+      "🔌 " + e.name
+        + (e.version ? " v" + e.version : "")
+        + " by " + e.author + stateText
+        + (e.description ? " - " + e.description : ""),
+      cmds ? "Commands: " + cmds : "", btns);
+  }
+
+  const iHead = document.createElement("div");
+  iHead.className = "dim";
+  iHead.textContent = "Installed in this workspace";
+  box.appendChild(iHead);
+  for (const p of plugins) {
+    pluginRow(box,
+      "🔌 " + p.name
+        + (p.version ? " v" + p.version : "")
+        + (p.loadError
+          ? " (failed to load: " + p.loadError + ")"
+          : (p.enabled ? "" : " (disabled)"))
+        + (p.description ? " - " + p.description : ""),
+      "",
+      [pluginBtn(p.enabled ? "Disable" : "Enable",
+          () => togglePlugin(p)),
+       pluginBtn("Remove", () => removePlugin(p))]);
+  }
+  if (!plugins.length && !pluginFailures.length) {
+    const none = document.createElement("div");
+    none.className = "dim";
+    none.textContent = "Nothing installed yet — the "
+      + "gallery above is the starting point.";
+    box.appendChild(none);
+  }
+  for (const f of pluginFailures) {
+    pluginRow(box,
+      "⚠ " + f.dir + " — failed to load: " + f.error
+        + " (skipped; the IDE and other plugins are "
+        + "unaffected)",
+      "", []);
+  }
   const rs = document.createElement("div");
   rs.className = "findRow";
   rs.textContent = "↻ Rescan plugin folder";

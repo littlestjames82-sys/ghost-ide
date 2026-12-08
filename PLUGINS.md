@@ -21,12 +21,35 @@ folder but parks the plugin.
   "id": "word-count-pro",
   "name": "Word Count Pro",
   "version": "1.0.0",
+  "author": "Ghost Developer Studio",
   "description": "What it does, in one line.",
   "actions": [
     { "id": "count", "title": "Word count (pro)" }
   ]
 }
 ```
+
+`author` is optional (the gallery shows "Unknown author"
+when it is missing) and is displayed in the Plugins panel.
+
+## The gallery (v3.46.0)
+
+Tools → Plugins opens with a gallery of the plugins
+bundled with the app — currently the two samples below.
+Each entry shows the name, version, author, description
+and commands taken from the plugin's real manifest, and
+its state (not installed / enabled / disabled / failed).
+Install asks first: the confirm lists the commands the
+manifest declares and every GhostIDE API capability the
+plugin's own code uses (found by scanning plugin.js for
+its `ghost.*` calls), plus the trust note from the rules
+below. Cancelling writes nothing. Disable unregisters the
+plugin's commands at once; Remove deletes its folder and
+leaves no registrations behind. The gallery is bundled
+and works offline — nothing is downloaded. A plugin with
+a malformed manifest, or one that throws while loading,
+is listed as failed with the real error and stays
+disabled; it cannot take the IDE or other plugins down.
 
 ## The ghost API
 
@@ -69,6 +92,6 @@ Rules of the road:
 
 `plugin-samples/` in this repo holds Word Count Pro and
 JSON Toolbox. In the app, Tools → Plugins → Manage
-plugins… → "Install the sample plugins" copies them into
-your workspace, ready to run and ready to copy as a
-starting point for your own.
+plugins… lists them in the gallery; installing one copies
+it into your workspace, ready to run and ready to copy as
+a starting point for your own.
