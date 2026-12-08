@@ -2971,6 +2971,639 @@ try { window.__ghostShipCheck = {
 catch (e) {}
 /*@@SHIPCHECK-END@@*/
 
+/*@@HEALTHSCAN@@*/
+/* v3.54.0 Code health scan. Measured facts about
+   the current project's code, in counts and lists
+   only - this panel never blends its numbers into
+   a single verdict about the project (the
+   ship-check rule, kept here too).
+
+   Audit (evidence): the app already had
+   diagnostics (LSP + the problems panel), a
+   server-side marker scan (/api/todos) and project
+   stats (files/lines by extension). It had NO
+   function metrics and NO duplication detection
+   anywhere: nothing measured how long, deep or
+   wide a function is, and the only hashes in the
+   app are per-file (LAN sync). The editor's own
+   Lezer grammars - @lezer/javascript 1.5.6 and
+   @lezer/python 1.1.19, the same parsers the AST
+   search (v3.53) audited - expose everything the
+   function metrics need, on both platforms,
+   client-side, with zero new server routes:
+   FunctionDeclaration / FunctionExpression /
+   ArrowFunction / MethodDeclaration (plus object
+   method shorthand: a Property holding a
+   ParamList and a Block) and Python
+   FunctionDefinition, each with a ParamList
+   whose comma-separated entries are the
+   parameters.
+
+   What is measured, and how (the panel prints
+   these definitions next to the numbers):
+   - Long functions, deep nesting, many
+     parameters and decision points are
+     PARSE-based: they come from the Lezer tree
+     of the file itself, so reformatting
+     whitespace cannot change them. A function
+     is a declaration, expression, arrow
+     function, class method, object method or
+     Python def. Length is its first line to its
+     last line. Nesting depth counts control
+     structures (if, for, while, do-while,
+     switch, try and the ?: conditional - plus
+     with in Python) wrapped around the deepest
+     statement in the body; the function's own
+     body block does not count, and a nested
+     function is measured on its own, never as
+     depth inside its parent. Parameters are
+     the comma-separated entries of the
+     parameter list: a default value adds none,
+     destructuring counts as one, Python's bare
+     * and / markers count as none. Decision
+     points are if / for / while / do-while /
+     ?: branches, switch cases, catch clauses
+     and && / || / and / or operators.
+   - Duplicated blocks and the marker census
+     are TEXT methods over every scanned file,
+     labelled as such. Duplication normalizes
+     each line (trim, collapse internal
+     whitespace; blank, comment-only and
+     brace-only lines dropped), slides a window
+     of N normalized lines, hashes it (FNV-1a),
+     extends matching windows into maximal runs
+     and reports runs of N+ lines found in 2+
+     places. A window occurring more than 100
+     times is not reported (boilerplate guard).
+   - Files in languages without an audited
+     parser are counted as not parsed, by type -
+     never silently skipped; they still take
+     part in the two text methods.
+   - Dead files are deliberately NOT reported.
+     An import graph honest enough to accuse a
+     file of being unused cannot be built here:
+     dynamic imports, computed requires,
+     bundler/tsconfig path aliases, Python
+     package re-exports and files loaded by name
+     (entry points, tests, templates) would all
+     read as dead. A wrong accusation is worse
+     than none.
+
+   This block is pure: the glue injects the boot
+   Lezer parsers (the same { "js:jsx", "js:ts",
+   js, python } shape as the AST search) and
+   hands in file texts fetched through the
+   existing files APIs. */
+const HS_MAX_FILES = 300;
+const HS_FILE_MAX_BYTES = 512 * 1024;
+const HS_DUP_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+const HS_DUP_MAX_GROUPS = 50;
+const HS_DUP_MAX_WINDOW_HITS = 100;
+const HS_TODO_MAX_ROWS = 300;
+const HS_DEFAULTS = { lines: 80, depth: 5,
+  params: 6, branches: 10, dupLines: 8 };
+const HS_EXT_LANG = { js: "js", mjs: "js",
+  cjs: "js", jsx: "js", ts: "js", tsx: "js",
+  py: "python", pyw: "python" };
+const HS_DIALECTS = { js: "jsx", mjs: "jsx",
+  cjs: "jsx", jsx: "jsx", ts: "ts", tsx: "ts" };
+const HS_LANG_LABEL = { js: "JavaScript/TypeScript",
+  python: "Python" };
+const HS_KNOWN_UNSUPPORTED = { rs: "Rust",
+  go: "Go", md: "Markdown", sql: "SQL",
+  html: "HTML", htm: "HTML", css: "CSS",
+  json: "JSON", java: "Java", c: "C", cpp: "C++",
+  cc: "C++", h: "C/C++", sh: "Shell", rb: "Ruby",
+  php: "PHP", swift: "Swift", kt: "Kotlin",
+  txt: "plain text" };
+const HS_SKIP_DIRS = { ".git": 1,
+  "node_modules": 1, ".ghostide": 1,
+  ".ghostide-history": 1, "__pycache__": 1,
+  ".venv": 1, "venv": 1, "dist": 1, "build": 1 };
+const HS_FN_NODES = { FunctionDeclaration: 1,
+  FunctionExpression: 1, ArrowFunction: 1,
+  MethodDeclaration: 1, FunctionDefinition: 1 };
+const HS_NEST = {
+  js: { IfStatement: 1, ForStatement: 1,
+    WhileStatement: 1, DoStatement: 1,
+    SwitchStatement: 1, TryStatement: 1,
+    ConditionalExpression: 1 },
+  python: { IfStatement: 1, ForStatement: 1,
+    WhileStatement: 1, TryStatement: 1,
+    WithStatement: 1, ConditionalExpression: 1 } };
+const HS_DECISIONS = {
+  js: { IfStatement: 1, ForStatement: 1,
+    WhileStatement: 1, DoStatement: 1,
+    ConditionalExpression: 1, CaseLabel: 1,
+    CatchClause: 1, LogicOp: 1 },
+  python: { IfStatement: 1, ForStatement: 1,
+    WhileStatement: 1, ConditionalExpression: 1,
+    and: 1, or: 1 } };
+const HS_DROP_NODES = { LineComment: 1,
+  BlockComment: 1, Comment: 1 };
+const HS_TAGS = ["TODO", "FIXME", "HACK", "XXX"];
+const HS_TAG_RE = /\b(TODO|FIXME|HACK|XXX)\b/;
+const HS_ABOUT = {
+  long: "Parse-based. A function is a " +
+    "declaration, expression, arrow function, " +
+    "class method, object method or Python def; " +
+    "length is its first line to its last line " +
+    "in the parse tree.",
+  deep: "Parse-based. Depth counts control " +
+    "structures (if, for, while, do-while, " +
+    "switch, try, ?: - plus with in Python) " +
+    "wrapped around the deepest statement in " +
+    "the body. The function's own body block " +
+    "does not count; a nested function is " +
+    "measured on its own.",
+  params: "Parse-based. Parameters are the " +
+    "comma-separated entries of the parameter " +
+    "list: a default value adds none, " +
+    "destructuring counts as one, Python's " +
+    "bare * and / markers count as none.",
+  branches: "Parse-based. Decision points are " +
+    "if / for / while / do-while / ?: branches, " +
+    "switch cases, catch clauses and " +
+    "&& / || / and / or operators inside the " +
+    "function.",
+  dup: "Text method (not parse-based). Lines " +
+    "are trimmed, internal whitespace is " +
+    "collapsed, and blank, comment-only and " +
+    "brace-only lines are dropped; a group is " +
+    "a run of identical normalized lines of " +
+    "the window size or longer, found in 2+ " +
+    "places. Windows occurring more than 100 " +
+    "times are not reported.",
+  markers: "Text scan. Lines containing TODO, " +
+    "FIXME, HACK or XXX as a whole word, in any " +
+    "scanned file; a line counts once, under " +
+    "its first marker." };
+function hsExtOf(path) {
+  const m = /\.([A-Za-z0-9]+)$/.exec(
+    String(path || "").split("/").pop() || "");
+  return m ? m[1].toLowerCase() : "";
+}
+function hsLangForPath(path) {
+  const ext = hsExtOf(path);
+  const lang = HS_EXT_LANG[ext];
+  if (lang) return { ok: true, lang: lang,
+    dialect: HS_DIALECTS[ext] || null,
+    label: HS_LANG_LABEL[lang], ext: ext };
+  const label = HS_KNOWN_UNSUPPORTED[ext] ||
+    (ext ? ext.toUpperCase() : "this file");
+  return { ok: false, lang: null, dialect: null,
+    label: label, ext: ext };
+}
+function hsProjectEligible(path) {
+  const parts = String(path || "").split("/");
+  for (const p of parts) {
+    if (!p) continue;
+    if (p.startsWith(".")) return false;
+    if (HS_SKIP_DIRS[p]) return false;
+  }
+  return true;
+}
+function hsConvert(tree, text) {
+  const cur = tree.cursor();
+  function build(parent, depth) {
+    const node = { name: cur.name, from: cur.from,
+      to: cur.to,
+      text: text.slice(cur.from, cur.to),
+      kids: [], parent: parent };
+    if (depth > 600) return node;
+    if (cur.firstChild()) {
+      do {
+        if (HS_DROP_NODES[cur.name]) continue;
+        node.kids.push(build(node, depth + 1));
+      } while (cur.nextSibling());
+      cur.parent();
+    }
+    return node;
+  }
+  return build(null, 0);
+}
+function hsLineStarts(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++)
+    if (text[i] === "\n") starts.push(i + 1);
+  return starts;
+}
+function hsLineOf(starts, off) {
+  let lo = 0, hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= off) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+function hsIsFnNode(node, lang) {
+  if (HS_FN_NODES[node.name]) return true;
+  if (lang === "js" && node.name === "Property") {
+    let pl = false, blk = false;
+    for (const k of node.kids) {
+      if (k.name === "ParamList") pl = true;
+      if (k.name === "Block") blk = true;
+    }
+    return pl && blk;
+  }
+  return false;
+}
+function hsFnName(node) {
+  for (const k of node.kids) {
+    if (k.name === "ParamList") break;
+    if (k.name === "VariableName" ||
+        k.name === "VariableDefinition" ||
+        k.name === "PropertyDefinition")
+      return k.text;
+  }
+  const p = node.parent;
+  if (p) {
+    if (p.name === "VariableDeclaration" ||
+        p.name === "Property") {
+      for (const k of p.kids)
+        if (k.name === "VariableDefinition" ||
+            k.name === "PropertyDefinition")
+          return k.text;
+    }
+    if (p.name === "AssignmentExpression" &&
+        p.kids.length)
+      return p.kids[0].text.slice(0, 40);
+  }
+  return "<anonymous>";
+}
+function hsFnParams(node) {
+  let pl = null;
+  for (const k of node.kids)
+    if (k.name === "ParamList") { pl = k; break; }
+  if (!pl) {
+    let n = 0;
+    for (const k of node.kids) {
+      if (k.name === "Arrow") break;
+      if (k.name === "VariableDefinition" ||
+          k.name === "VariableName" ||
+          k.name === "ObjectPattern" ||
+          k.name === "ArrayPattern") n++;
+    }
+    return n;
+  }
+  let count = 0, segHas = false;
+  for (const k of pl.kids) {
+    if (k.name === "(" || k.name === ")") continue;
+    if (k.name === ",") {
+      if (segHas) count++;
+      segHas = false;
+      continue;
+    }
+    if (k.name === "*" || k.name === "/") continue;
+    segHas = true;
+  }
+  if (segHas) count++;
+  return count;
+}
+function hsFnMetrics(node, lang) {
+  const nest = HS_NEST[lang];
+  const dec = HS_DECISIONS[lang];
+  let maxDepth = 0, decisions = 0;
+  function walk(n, depth) {
+    for (const k of n.kids) {
+      if (hsIsFnNode(k, lang)) continue;
+      let d = depth;
+      if (nest[k.name]) d = depth + 1;
+      if (dec[k.name]) decisions++;
+      if (d > maxDepth) maxDepth = d;
+      walk(k, d);
+    }
+  }
+  walk(node, 0);
+  return { depth: maxDepth, branches: decisions };
+}
+function hsCollectFunctions(root, lang, path,
+    starts) {
+  const out = [];
+  function visit(node) {
+    if (hsIsFnNode(node, lang)) {
+      const m = hsFnMetrics(node, lang);
+      const first = hsLineOf(starts, node.from);
+      const last = hsLineOf(starts,
+        Math.max(node.from, node.to - 1));
+      out.push({ path: path,
+        name: hsFnName(node), line: first,
+        lines: last - first + 1,
+        depth: m.depth, branches: m.branches,
+        params: hsFnParams(node),
+        from: node.from, to: node.to });
+    }
+    for (const k of node.kids) visit(k);
+  }
+  visit(root);
+  return out;
+}
+function hsAnalyseFile(path, text, parsers) {
+  const info = hsLangForPath(path);
+  if (!info.ok)
+    return { parsed: false, label: info.label,
+      ext: info.ext, functions: [] };
+  const key = info.lang === "python" ? "python" :
+    (info.dialect ? "js:" + info.dialect : "js");
+  const parser = parsers && parsers[key];
+  if (!parser)
+    return { parsed: false, label: info.label,
+      ext: info.ext, functions: [] };
+  let tree = null;
+  try { tree = parser.parse(text); }
+  catch (e) { tree = null; }
+  if (!tree)
+    return { parsed: false, label: info.label,
+      ext: info.ext, functions: [] };
+  const root = hsConvert(tree, text);
+  const starts = hsLineStarts(text);
+  return { parsed: true, lang: info.lang,
+    label: info.label,
+    functions: hsCollectFunctions(root, info.lang,
+      path, starts) };
+}
+function hsNormalizeLines(text) {
+  const out = [];
+  const raw = String(text || "").split("\n");
+  for (let i = 0; i < raw.length; i++) {
+    const t = raw[i].trim()
+      .replace(/\s+/g, " ");
+    if (!t) continue;
+    if (t.startsWith("//") || t.startsWith("#"))
+      continue;
+    if (/^[{}()\[\];,]+$/.test(t)) continue;
+    out.push({ norm: t, line: i + 1 });
+  }
+  return out;
+}
+function hsHashStr(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+function hsFindDuplicates(files, win) {
+  const perFile = (files || []).map((f) => ({
+    path: f.path,
+    lines: hsNormalizeLines(f.text) }));
+  const byHash = new Map();
+  perFile.forEach((pf, fi) => {
+    const L = pf.lines;
+    for (let i = 0; i + win <= L.length; i++) {
+      const key = hsHashStr(L.slice(i, i + win)
+        .map((x) => x.norm).join("\n"));
+      if (!byHash.has(key)) byHash.set(key, []);
+      byHash.get(key).push({ f: fi, i: i });
+    }
+  });
+  const runs = new Map();
+  for (const occ of byHash.values()) {
+    if (occ.length < 2 ||
+        occ.length > HS_DUP_MAX_WINDOW_HITS)
+      continue;
+    for (let a = 0; a < occ.length; a++) {
+      for (let b = a + 1; b < occ.length; b++) {
+        const A = occ[a], B = occ[b];
+        if (A.f === B.f && A.i === B.i) continue;
+        const la = perFile[A.f].lines;
+        const lb = perFile[B.f].lines;
+        let len = 0;
+        while (A.i + len < la.length &&
+            B.i + len < lb.length &&
+            la[A.i + len].norm ===
+              lb[B.i + len].norm) len++;
+        if (len < win) continue;
+        const content = la.slice(A.i, A.i + len)
+          .map((x) => x.norm).join("\n");
+        const ck2 = hsHashStr(content) + ":" + len;
+        if (!runs.has(ck2))
+          runs.set(ck2, { length: len,
+            locs: new Map() });
+        const run = runs.get(ck2);
+        for (const o of [A, B]) {
+          const lines = perFile[o.f].lines;
+          run.locs.set(o.f + "@" + o.i, {
+            path: perFile[o.f].path,
+            fromLine: lines[o.i].line,
+            toLine: lines[o.i + len - 1].line,
+            f: o.f, i: o.i, j: o.i + len });
+        }
+      }
+    }
+  }
+  const groups = [...runs.values()]
+    .filter((g) => g.locs.size >= 2);
+  groups.sort((x, y) => y.length - x.length);
+  const kept = [];
+  for (const g of groups) {
+    const locs = [...g.locs.values()];
+    const contained = kept.some((h) =>
+      h.length > g.length &&
+      locs.every((l) => [...h.locs.values()]
+        .some((hl) => hl.f === l.f &&
+          hl.i <= l.i && hl.j >= l.j)));
+    if (!contained) kept.push(g);
+    if (kept.length >= HS_DUP_MAX_GROUPS) break;
+  }
+  return kept.map((g) => ({ length: g.length,
+    locations: [...g.locs.values()].map((l) => ({
+      path: l.path, fromLine: l.fromLine,
+      toLine: l.toLine })) }));
+}
+function hsScanMarkers(files) {
+  const counts = {};
+  for (const t of HS_TAGS) counts[t] = 0;
+  const rows = [];
+  for (const f of files || []) {
+    const lines = String(f.text || "")
+      .split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const m = HS_TAG_RE.exec(lines[i]);
+      if (!m) continue;
+      counts[m[1]]++;
+      if (rows.length < HS_TODO_MAX_ROWS)
+        rows.push({ path: f.path, line: i + 1,
+          tag: m[1],
+          text: lines[i].trim().slice(0, 120) });
+    }
+  }
+  let total = 0;
+  for (const t of HS_TAGS) total += counts[t];
+  return { counts: counts, rows: rows,
+    total: total };
+}
+function hsScanProject(files, parsers,
+    thresholds) {
+  const th = Object.assign({}, HS_DEFAULTS,
+    thresholds || {});
+  const res = { thresholds: th, filesScanned: 0,
+    filesParsed: 0, functions: [],
+    longFunctions: [], deepFunctions: [],
+    manyParams: [], branchyFunctions: [],
+    duplicates: [], markers: null,
+    notParsed: [], skipped: [], dupFiles: 0,
+    dupSkipped: 0 };
+  const textFiles = [];
+  for (const f of files || []) {
+    if (!f || typeof f.text !== "string") {
+      res.skipped.push({ path: f && f.path,
+        reason: "could not be read" });
+      continue;
+    }
+    if (f.text.length > HS_FILE_MAX_BYTES) {
+      res.skipped.push({ path: f.path,
+        reason: "over the 512 KB per-file cap" });
+      continue;
+    }
+    res.filesScanned++;
+    textFiles.push(f);
+    const a = hsAnalyseFile(f.path, f.text,
+      parsers);
+    if (a.parsed) {
+      res.filesParsed++;
+      for (const fn of a.functions)
+        res.functions.push(fn);
+    } else {
+      res.notParsed.push({ path: f.path,
+        label: a.label, ext: a.ext });
+    }
+  }
+  const byKey = (key) => (x, y) => y[key] - x[key];
+  res.longFunctions = res.functions
+    .filter((f) => f.lines > th.lines)
+    .sort(byKey("lines"));
+  res.deepFunctions = res.functions
+    .filter((f) => f.depth > th.depth)
+    .sort(byKey("depth"));
+  res.manyParams = res.functions
+    .filter((f) => f.params > th.params)
+    .sort(byKey("params"));
+  res.branchyFunctions = res.functions
+    .filter((f) => f.branches > th.branches)
+    .sort(byKey("branches"));
+  const dupInput = [];
+  let bytes = 0;
+  for (const f of textFiles) {
+    if (bytes + f.text.length >
+        HS_DUP_MAX_TOTAL_BYTES) {
+      res.dupSkipped++;
+      continue;
+    }
+    bytes += f.text.length;
+    dupInput.push(f);
+  }
+  res.dupFiles = dupInput.length;
+  res.duplicates = hsFindDuplicates(dupInput,
+    th.dupLines);
+  res.markers = hsScanMarkers(textFiles);
+  return res;
+}
+function hsNotParsedSummary(res) {
+  const byLabel = new Map();
+  for (const n of res.notParsed || []) {
+    if (!byLabel.has(n.label))
+      byLabel.set(n.label, 0);
+    byLabel.set(n.label, byLabel.get(n.label) + 1);
+  }
+  return [...byLabel.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count);
+}
+function hsFnRow(f, what) {
+  return "  " + f.name + " - " + f.path + ":" +
+    f.line + " - " + what;
+}
+function hsReportText(res, project, dateStr) {
+  const th = res.thresholds;
+  const L = [];
+  L.push("Code health scan - " + project);
+  if (dateStr) L.push(dateStr);
+  L.push("");
+  L.push("Scanned " + res.filesScanned +
+    " files; " + res.filesParsed +
+    " parsed for function metrics " +
+    "(JavaScript/TypeScript + Python); " +
+    res.functions.length + " functions " +
+    "measured.");
+  const np = hsNotParsedSummary(res);
+  if (np.length)
+    L.push("Not parsed (no audited parser): " +
+      np.map((n) => n.count + " x " + n.label)
+        .join(", ") + " - these files still " +
+      "count in the duplicated-blocks and " +
+      "marker scans.");
+  if (res.skipped.length)
+    L.push("Skipped " + res.skipped.length +
+      " file(s): " + res.skipped
+        .map((s) => s.path + " (" + s.reason + ")")
+        .join(", "));
+  L.push("");
+  L.push("Long functions (over " + th.lines +
+    " lines): " + res.longFunctions.length);
+  for (const f of res.longFunctions)
+    L.push(hsFnRow(f, f.lines + " lines"));
+  L.push("About: " + HS_ABOUT.long);
+  L.push("");
+  L.push("Deep nesting (over " + th.depth +
+    " levels): " + res.deepFunctions.length);
+  for (const f of res.deepFunctions)
+    L.push(hsFnRow(f, "depth " + f.depth));
+  L.push("About: " + HS_ABOUT.deep);
+  L.push("");
+  L.push("Many parameters (over " + th.params +
+    "): " + res.manyParams.length);
+  for (const f of res.manyParams)
+    L.push(hsFnRow(f, f.params + " parameters"));
+  L.push("About: " + HS_ABOUT.params);
+  L.push("");
+  L.push("Most decision points (over " +
+    th.branches + "): " +
+    res.branchyFunctions.length);
+  for (const f of res.branchyFunctions)
+    L.push(hsFnRow(f, f.branches +
+      " decision points"));
+  L.push("About: " + HS_ABOUT.branches);
+  L.push("");
+  L.push("Duplicated blocks (" + th.dupLines +
+    "+ normalized lines, 2+ places): " +
+    res.duplicates.length + " group(s) over " +
+    res.dupFiles + " files" +
+    (res.dupSkipped ? " (" + res.dupSkipped +
+      " file(s) left out over the total-size " +
+      "cap)" : ""));
+  for (const g of res.duplicates) {
+    L.push("  " + g.length + " lines x " +
+      g.locations.length + " places:");
+    for (const loc of g.locations)
+      L.push("    " + loc.path + ":" +
+        loc.fromLine + "-" + loc.toLine);
+  }
+  L.push("About: " + HS_ABOUT.dup);
+  L.push("");
+  L.push("Marker census (text scan): " +
+    res.markers.total + " marker(s)");
+  for (const t of HS_TAGS)
+    L.push("  " + t + ": " +
+      res.markers.counts[t]);
+  for (const r of res.markers.rows)
+    L.push("  " + r.tag + " " + r.path + ":" +
+      r.line + "  " + r.text);
+  L.push("About: " + HS_ABOUT.markers);
+  return L.join("\n");
+}
+try { window.__ghostHealthScan = {
+  HS_MAX_FILES, HS_FILE_MAX_BYTES,
+  HS_DUP_MAX_TOTAL_BYTES, HS_DEFAULTS, HS_TAGS,
+  HS_ABOUT, hsLangForPath, hsProjectEligible,
+  hsAnalyseFile, hsScanProject,
+  hsFindDuplicates, hsScanMarkers,
+  hsNotParsedSummary, hsReportText }; }
+catch (e) {}
+/*@@HEALTHSCAN-END@@*/
+
 /*@@JSRUN@@*/
 /* v3.36.0 On-device JavaScript run.
    JavaScript used to run only on the desktop (node);
@@ -14177,6 +14810,7 @@ const I18N = {
   toolDepHealth: { en: "Dependency health", es: "Salud de dependencias" },
   toolRelease: { en: "Release wizard", es: "Asistente de publicación" },
   toolShipCheck: { en: "Ship check", es: "Comprobación de publicación" },
+  toolHealth: { en: "Code health", es: "Salud del código" },
   toolUtils: { en: "Dev utilities", es: "Utilidades de desarrollo" },
   toolBackup: { en: "Encrypted backup", es: "Copia de seguridad cifrada" },
   toolApi: { en: "API client", es: "Cliente API" },
@@ -17802,6 +18436,7 @@ const COMMANDS = [
   { title: "Dependency health", run: () => $("toolDepHealth").click() },
   { title: "Release wizard", run: () => $("toolRelease").click() },
   { title: "Ship check", run: () => $("toolShipCheck").click() },
+  { title: "Code health", run: () => $("toolHealth").click() },
   { title: "Tree checkpoints", run: () => $("toolTreeCkpts").click() },
   { title: "Dev utilities", run: () => $("toolUtils").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
@@ -30363,6 +30998,305 @@ async function scCopyReport(items) {
   }
 }
 $("toolShipCheck").onclick = openShipCheck;
+
+/* v3.54.0 Code health glue. The @@HEALTHSCAN@@
+   block measures; this glue only gathers file
+   texts through the existing files APIs (the AST
+   search's project collection: /api/files +
+   /api/file, the established skip set, the
+   300-file cap stated in the summary) and renders
+   counts and lists into the shared todoPanel (the
+   dep-health / ship-check arrangement - no new
+   panel, no new CSS, no new server routes). The
+   parsers are the boot Lezer grammars, configured
+   exactly as the AST search configures them.
+   Thresholds are the user's, kept in
+   localStorage; every re-scan re-reads the files
+   and re-measures. On an SSH workspace the scan
+   refuses like the other search/diagnostics
+   entry points (v3.51). The scan writes nothing;
+   rows only jump to code. */
+const HS_PARSERS = {
+  "js:jsx": lezerJsParser.configure(
+    { dialect: "jsx" }),
+  "js:ts": lezerJsParser.configure(
+    { dialect: "ts" }),
+  js: lezerJsParser,
+  python: lezerPythonParser,
+};
+let hsThresholds = (() => {
+  try {
+    return Object.assign({}, HS_DEFAULTS,
+      JSON.parse(localStorage.getItem(
+        "ghostide.healthThresholds") || "{}"));
+  } catch (e) {
+    return Object.assign({}, HS_DEFAULTS);
+  }
+})();
+let hsLastResult = null;
+function hsDiv(box, text, cls) {
+  const d = document.createElement("div");
+  if (cls) d.className = cls;
+  d.textContent = text;
+  box.appendChild(d);
+  return d;
+}
+function hsHead(box, text) {
+  const d = document.createElement("div");
+  const b = document.createElement("b");
+  b.textContent = text;
+  d.appendChild(b);
+  box.appendChild(d);
+  return d;
+}
+async function hsFetchTexts(paths) {
+  const out = [];
+  for (let i = 0; i < paths.length; i += 8) {
+    const batch = paths.slice(i, i + 8);
+    const got = await Promise.all(batch.map(
+      async (p) => {
+        try {
+          const r = await fetch("/api/file?path=" +
+            encodeURIComponent(p));
+          const d = await r.json();
+          if (d.error) return { path: p,
+            text: null };
+          return { path: p,
+            text: typeof d.content === "string"
+              ? d.content : null };
+        } catch (e) {
+          return { path: p, text: null };
+        }
+      }));
+    for (const g of got) out.push(g);
+  }
+  return out;
+}
+async function hsJumpToFn(path, from) {
+  await openFile(path);
+  try {
+    view.dispatch({
+      selection: { anchor: from, head: from },
+      scrollIntoView: true });
+    view.focus();
+  } catch (e) { /* file changed since the scan */ }
+}
+async function hsJumpToLine(path, line) {
+  await openFile(path);
+  try { jumpToLine(line); }
+  catch (e) { /* file changed since the scan */ }
+}
+async function openHealthScan() {
+  if (sshRefuse()) return;
+  hideTools();
+  $("todoTitle").textContent = "Code health";
+  const box = $("todoResults");
+  box.textContent = "";
+  $("todoPanel").classList.remove("hidden");
+  hsDiv(box, "Scanning this project's code - " +
+    "function metrics from the parse tree, " +
+    "duplicated blocks and markers from the " +
+    "text…", "dim");
+  try {
+    const lr = await fetch("/api/files");
+    const ld = await lr.json();
+    if (ld.error) throw new Error(ld.error);
+    const eligible = (ld.files || [])
+      .filter((f) => f.type === "file")
+      .map((f) => f.path)
+      .filter(hsProjectEligible)
+      .sort();
+    const taken = eligible
+      .slice(0, HS_MAX_FILES);
+    const files = await hsFetchTexts(taken);
+    const res = hsScanProject(files, HS_PARSERS,
+      hsThresholds);
+    res.eligibleTotal = eligible.length;
+    hsLastResult = res;
+    hsRenderScan(box, res);
+  } catch (e) {
+    box.textContent = "";
+    hsDiv(box, "The scan could not run: " +
+      e.message, "dim");
+  }
+}
+function hsNumInput(box, label, key, min, max) {
+  const lab = document.createElement("label");
+  lab.textContent = label + " ";
+  const inp = document.createElement("input");
+  inp.type = "number";
+  inp.min = String(min);
+  inp.max = String(max);
+  inp.value = String(hsThresholds[key]);
+  inp.dataset.hsKey = key;
+  lab.appendChild(inp);
+  box.appendChild(lab);
+  return inp;
+}
+function hsRenderScan(box, res) {
+  box.textContent = "";
+  const th = res.thresholds;
+  hsDiv(box, "Code health - " + depProjectName());
+  let summary = "Scanned " + res.filesScanned +
+    " files; " + res.filesParsed + " parsed " +
+    "for function metrics " +
+    "(JavaScript/TypeScript + Python); " +
+    res.functions.length + " functions " +
+    "measured.";
+  if (res.eligibleTotal > res.filesScanned)
+    summary += " The project has " +
+      res.eligibleTotal + " eligible files; " +
+      "the scan caps at " + HS_MAX_FILES +
+      " files and 512 KB per file.";
+  const np = hsNotParsedSummary(res);
+  if (np.length)
+    summary += " Not parsed (no audited " +
+      "parser): " + np.map((n) => n.count +
+        " x " + n.label).join(", ") +
+      " - those files still count in the " +
+      "duplicated-blocks and marker scans.";
+  if (res.skipped.length)
+    summary += " Skipped " + res.skipped.length +
+      " file(s): " + res.skipped
+        .map((s) => s.path + " (" + s.reason + ")")
+        .join(", ") + ".";
+  hsDiv(box, summary, "dim");
+  const ctl = document.createElement("div");
+  ctl.className = "dim";
+  const inputs = [
+    hsNumInput(ctl, "Long over (lines)",
+      "lines", 10, 10000),
+    hsNumInput(ctl, "Deep over", "depth", 1, 50),
+    hsNumInput(ctl, "Params over", "params",
+      1, 100),
+    hsNumInput(ctl, "Decision points over",
+      "branches", 1, 1000),
+    hsNumInput(ctl, "Duplicate window (lines)",
+      "dupLines", 3, 50)];
+  box.appendChild(ctl);
+  syncRow(box, "↻ Re-scan with these thresholds",
+    () => {
+      const next = Object.assign({},
+        HS_DEFAULTS);
+      for (const inp of inputs) {
+        const v = parseInt(inp.value, 10);
+        const key = inp.dataset.hsKey;
+        next[key] = Number.isFinite(v)
+          ? Math.max(Number(inp.min),
+              Math.min(Number(inp.max), v))
+          : HS_DEFAULTS[key];
+      }
+      hsThresholds = next;
+      try {
+        localStorage.setItem(
+          "ghostide.healthThresholds",
+          JSON.stringify(next));
+      } catch (e) { /* storage unavailable */ }
+      openHealthScan();
+    });
+  syncRow(box, "📋 Copy report",
+    () => hsCopyReport(res));
+  const fnRow = (f, what) => {
+    const row = document.createElement("div");
+    row.className = "todoRow";
+    row.textContent = f.name + " - " + f.path +
+      ":" + f.line + " - " + what;
+    row.onclick = () => hsJumpToFn(f.path,
+      f.from);
+    box.appendChild(row);
+  };
+  const section = (title, about, rows, render) => {
+    hsHead(box, title + ": " + rows.length);
+    if (!rows.length)
+      hsDiv(box, "None over the threshold.",
+        "dim");
+    for (const r of rows) render(r);
+    hsDiv(box, "About: " + about, "dim");
+  };
+  section("Long functions (over " + th.lines +
+      " lines)", HS_ABOUT.long,
+    res.longFunctions,
+    (f) => fnRow(f, f.lines + " lines"));
+  section("Deep nesting (over " + th.depth +
+      " levels)", HS_ABOUT.deep,
+    res.deepFunctions,
+    (f) => fnRow(f, "depth " + f.depth));
+  section("Many parameters (over " + th.params +
+      ")", HS_ABOUT.params, res.manyParams,
+    (f) => fnRow(f, f.params + " parameters"));
+  section("Most decision points (over " +
+      th.branches + ")", HS_ABOUT.branches,
+    res.branchyFunctions,
+    (f) => fnRow(f, f.branches +
+      " decision points"));
+  hsHead(box, "Duplicated blocks (" +
+    th.dupLines + "+ normalized lines, 2+ " +
+    "places): " + res.duplicates.length +
+    " group(s)");
+  if (!res.duplicates.length)
+    hsDiv(box, "No duplicated blocks found.",
+      "dim");
+  for (const g of res.duplicates) {
+    hsDiv(box, g.length + " lines x " +
+      g.locations.length + " places:");
+    for (const loc of g.locations) {
+      const row = document.createElement("div");
+      row.className = "todoRow";
+      row.textContent = loc.path + ":" +
+        loc.fromLine + "-" + loc.toLine;
+      row.onclick = () => hsJumpToLine(loc.path,
+        loc.fromLine);
+      box.appendChild(row);
+    }
+  }
+  if (res.dupSkipped)
+    hsDiv(box, res.dupSkipped + " file(s) left " +
+      "out of the duplication scan over the " +
+      "total-size cap.", "dim");
+  hsDiv(box, "About: " + HS_ABOUT.dup, "dim");
+  hsHead(box, "Marker census (text scan): " +
+    res.markers.total + " marker(s)");
+  hsDiv(box, HS_TAGS.map((t) => t + ": " +
+    res.markers.counts[t]).join(" · "));
+  for (const r of res.markers.rows) {
+    const row = document.createElement("div");
+    row.className = "todoRow";
+    const b = document.createElement("b");
+    b.textContent = r.tag;
+    row.appendChild(b);
+    row.appendChild(document.createTextNode(
+      " " + r.path + ":" + r.line + "  " +
+      r.text));
+    row.onclick = () => hsJumpToLine(r.path,
+      r.line);
+    box.appendChild(row);
+  }
+  if (res.markers.total > res.markers.rows.length)
+    hsDiv(box, "Showing the first " +
+      res.markers.rows.length + " of " +
+      res.markers.total + " markers; the " +
+      "counts above are exact.", "dim");
+  hsDiv(box, "About: " + HS_ABOUT.markers,
+    "dim");
+}
+async function hsCopyReport(res) {
+  const text = hsReportText(res,
+    depProjectName(),
+    new Date().toISOString().slice(0, 10));
+  try {
+    await navigator.clipboard.writeText(text);
+    alert("Report copied.");
+  } catch (e) {
+    const box = $("todoResults");
+    box.textContent = "";
+    const pre = document.createElement("pre");
+    pre.textContent = text;
+    box.appendChild(pre);
+    syncRow(box, "← Back to the scan",
+      () => hsRenderScan(box, res));
+  }
+}
+$("toolHealth").onclick = openHealthScan;
 
 /* ---------------- Roadmap G17: encrypted backup ----------------
    Off by default - nothing happens until you create one.

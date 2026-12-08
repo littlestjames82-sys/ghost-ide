@@ -1,9 +1,9 @@
 {
-  "version": "3.53.0",
-  "versionCode": 252,
-  "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.53.0.apk",
-  "sizeBytes": 23015387,
-  "sha256": "da103e11e88d18d674a6d7c90dfdfccd4b180c218a706623b3ae63e9d39549a0",
+  "version": "3.54.0",
+  "versionCode": 253,
+  "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.54.0.apk",
+  "sizeBytes": 23023580,
+  "sha256": "30abf259b5e14c921e01208ce5c742c1d32f9fb4bb67c86a17461eb2e28dc870",
   "publishedAt": "2026-12-08T00:00:00Z",
-  "notes": "3.53.0: Structural (AST) search. The find panel gains an AST mode: type a code pattern with metavariables - $NAME matches any single node, $$$ matches any sequence - and the pattern and your code are both parsed with the real Lezer grammars the editor itself uses (JavaScript/TypeScript and Python), then the trees are matched. Formatting never matters, and text inside comments and strings can never match, because it holds no parse subtree. Languages without an audited parser say so honestly and are skipped, never served by the text search. Scopes: current file, open files, or the whole project (300-file and 512 KB-per-file caps, reported when hit). Results are labelled by engine and jump to the exact matched range. Client-side only - no new server routes, no new permissions (still exactly 8)."
+  "notes": "3.54.0: Code health scan. Tools gains a Code health panel that reports measured facts about the current project in counts and lists only - never a blended verdict. Long functions, deep nesting, many parameters and decision points are measured from the real Lezer parse trees (JavaScript/TypeScript and Python, the editor's own grammars), so reformatting whitespace cannot change a number; every metric's definition is printed next to its numbers. Duplicated blocks (normalized-line runs found in 2+ places) and a TODO/FIXME/HACK/XXX census are text methods and are labelled as such. Files in other languages are counted as not parsed, by type, never silently skipped. Dead files are deliberately not reported: no import graph honest enough for that accusation can be built here. Thresholds are adjustable and kept on the device. Client-side only - no new server routes, no new permissions (still exactly 8)."
 }

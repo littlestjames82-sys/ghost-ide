@@ -578,3 +578,40 @@ we know about, stated plainly - most are trade-offs, not surprises.
   summary line states when a cap was hit. There is no
   structural replace yet; matches carry their $NAME
   bindings, which is the seam a replace would build on.
+
+## Code health scan (v3.54.0)
+- Tools -> Code health measures the current project and
+  reports counts and lists only; there is no combined
+  verdict. Long functions, deep nesting, many parameters
+  and decision points come from the Lezer parse trees
+  (JavaScript/TypeScript and Python only - the same
+  audited grammars as the AST search). Other languages
+  are counted as not parsed, by type; their files still
+  take part in the two text methods (duplicated blocks,
+  marker census).
+- Metric definitions are printed in the panel next to
+  the numbers. Nesting counts control structures around
+  the deepest statement (a try counts once - its catch
+  body sits inside the try's level); a nested function
+  is measured on its own. Decision points in a default
+  parameter value count toward the function that owns
+  the parameter list.
+- Duplication is a normalized-text method: lines are
+  trimmed and whitespace-collapsed, blank, comment-only
+  (single-line // or #) and brace-only lines are
+  dropped, and runs of 8+ identical normalized lines in
+  2+ places are reported. Block comments are not
+  stripped, so two blocks differing only inside a block
+  comment will not group. Windows occurring more than
+  100 times are not reported, groups are capped at 50,
+  and files past the 8 MB total input budget are left
+  out of the duplication scan (stated in the panel).
+- Dead files are deliberately not reported: dynamic
+  imports, computed requires, bundler/tsconfig path
+  aliases, Python package re-exports and files loaded
+  by name (entry points, tests, templates) would all
+  read as dead, and a wrong accusation is worse than
+  none.
+- Caps: 300 files, 512 KB per file (stated in the
+  summary when hit). The scan refuses on SSH
+  workspaces, like the other search entry points.
