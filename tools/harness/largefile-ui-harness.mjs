@@ -56,7 +56,12 @@ ck("LF src: baseExtensions takes the large flag and " +
    src.includes("lspCompletionExt(),"));
 ck("LF src: syntax highlighting is kept in large " +
    "mode (viewport-incremental Lezer highlighting)",
-   src.includes("oneDark, ghostTheme, syntaxHighlighting(ghostHighlight),"));
+   // v3.45.0: highlighting rides the hlComp
+   // compartment (current theme's style - the
+   // literal ghostHighlight on the built-in theme);
+   // it is NOT among the compartments large mode
+   // empties. Pin moved by design.
+   src.includes("hlComp.of(syntaxHighlighting(currentThemeExt().hl))"));
 ck("LF src: openFile decides from content length, " +
    "confirm names Large File Mode",
    src.includes("isLargeFileSize(d.content.length)") &&

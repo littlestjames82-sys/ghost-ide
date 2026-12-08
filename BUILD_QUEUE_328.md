@@ -32,8 +32,9 @@ Parent verifies each builder report item-by-item before relaying.
 
 - v3.43.0 External keyboard + mouse / DeX pass (@@KBDMOUSE@@ KEYMAP as the single source: the shortcuts panel is generated from it and the new global dispatcher consumes it - F5 run, Shift+F5 tests, Ctrl+Shift+F find in project, Ctrl+` terminal, Ctrl+B tree, Ctrl+Shift+G git, Ctrl+J chat, Shift+Alt+F format, Ctrl+W close tab guarded away from text fields, Ctrl+Shift+T reopen tab, Ctrl+Tab/PageDown stepping, Ctrl+1-9, F6 focus cycle; split pane finally gets indentWithTab so Tab stops escaping it; right-click menus for tree (existing fileMenu + new Duplicate), tabs and both editors via shared #ctxMenu with focus return; all :hover rules gated behind (hover: hover) and (pointer: fine); no wheel listener anywhere, pinned; v3.30 viewport assist gains the physKbdSeen hardware-keyboard guard for DeX/split-screen resizes; kbdmouse harness 33/33, run-all 166/168)
 
+- v3.45.0 Theme importer + font picker (@@THEMES@@ pure block converts VS Code themes from a local file: colors{} onto the 13 CSS variables, tokenColors scopes onto Lezer token keys via a longest-prefix table, unmapped scopes/UI keys counted and listed, never mis-mapped; contrast guard badges under-AA imports without rewriting colors; tokenless themes keep Ghost syntax colors; themes ride themeComp/hlComp compartments over both editors + all tab states, Reset restores the literal built-ins; bundled fonts JetBrains Mono + Fira Code (variable woff2) + Atkinson Hyperlegible, 102,440 bytes, SIL OFL 1.1 with licenses in web/fonts/; editor stack now drives terminal/run/chat code, separate prose pick for docs preview; themes harness 32/32, run-all 168/170)
+
 ## Wave 2 (remaining)
-- v3.45.0 Theme importer (VS Code themes) + font picker (bundled coding fonts)
 - v3.46.0 Plugin gallery (curated, one-tap install/remove)
 - v3.47.0 Dev utilities pack (regex tester, JWT decoder, base64/URL, color/contrast, JSON→types)
 - v3.48.0 Vision in chat (image attach + opt-in VL model in the model store)

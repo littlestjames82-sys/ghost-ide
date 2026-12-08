@@ -77,6 +77,33 @@ we know about, stated plainly - most are trade-offs, not surprises.
   actually ran. The built-in is a re-indenter, not prettier: it
   does not rewrap lines, split or join lines, or sort anything,
   and embedded JS/CSS inside an HTML file is left as-is.
+- Themes and fonts (v3.45.0): Settings can import a VS Code
+  theme from a local .json file (file picker only; nothing is
+  fetched, and imported themes are stored locally in the app's
+  settings, never uploaded). The conversion is a subset by
+  design: colors{} land only on the app's thirteen CSS
+  variables where a clear counterpart exists, and tokenColors
+  scopes map to the editor's token keys through a prefix
+  table (keyword/string/number/comment/function/type/tag/
+  attribute and friends). Everything else - most of VS Code's
+  hundreds of color keys, scopes like markup.* beyond
+  heading/bold/italic/underline/raw, bare `emphasis` - is
+  skipped, and the settings line counts the skips. Where two
+  imported entries set the same token, the later one wins
+  (VS Code itself resolves by specificity; order is the
+  documented approximation here). A theme with no tokenColors
+  keeps the built-in Ghost syntax colors while its UI colors
+  apply. The contrast guard measures an imported theme's
+  editor foreground/background with the WCAG formula and
+  badges anything under 4.5:1 as "low contrast" in the theme
+  list; it never adjusts the theme's colors - a murky theme
+  is the user's choice, labelled. Bundled fonts are latin
+  subsets (JetBrains Mono and Fira Code as variable woff2,
+  Atkinson Hyperlegible 400/700; SIL OFL 1.1, licenses in
+  web/fonts/), so glyphs outside latin fall back to the
+  system stack behind them. The prose font pick restyles
+  the docs/markdown preview only; chat keeps its own font
+  setting.
 
 ## Context
 - Project slices come from GhostSlice estimates (calibrated, not an

@@ -19,6 +19,14 @@ ck("the theme imports are in place",
    src.includes("HighlightStyle,") &&
    src.includes('import { tags as t } from "@lezer/highlight";'));
 ck("both editors take the theme after oneDark",
-   (src.match(/oneDark, ghostTheme, syntaxHighlighting\(ghostHighlight\)/g) || []).length === 2);
+   // v3.45.0: the theme/highlight now ride
+   // compartments (themeComp/hlComp) whose initial
+   // value is the CURRENT theme - the literal
+   // ghostTheme/ghostHighlight for Ghost - so an
+   // imported theme can be switched in without a
+   // second union-merged style. Pin moved by
+   // design; the built-ins above are unchanged.
+   (src.match(/oneDark, themeComp\.of\(currentThemeExt\(\)\.theme\),/g) || []).length === 2 &&
+   (src.match(/hlComp\.of\(syntaxHighlighting\(currentThemeExt\(\)\.hl\)\)/g) || []).length === 2);
 console.log(`RESULT ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
