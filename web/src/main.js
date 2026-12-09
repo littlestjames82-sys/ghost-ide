@@ -683,6 +683,7 @@ const settings = Object.assign(
     attachSelection: true, attachDiff: false,
     agentRepairRounds: 3, agentMaxSteps: 50,
     agentStepsChosen: false, lsp: true,
+    battSaver: false, battSaverAuto: false,
     activityLog: true },
   JSON.parse(localStorage.getItem("ghostide-settings") || "{}"));
 /*@@AUTOSAVE@@*/
@@ -706,6 +707,85 @@ function saveSettings() {
   settings.autosave = autosaveMode(settings.autosave);
   localStorage.setItem("ghostide-settings", JSON.stringify(settings));
 }
+
+/*@@BATTERYSAVER@@*/
+/* Battery-saver generation profile (v3.68.0): the
+   pure rules. The audit behind the profile: every
+   generation the app makes is built in this web
+   layer as an /api/chat (or /api/infill) request,
+   on the phone and the desktop alike, and the one
+   per-generation knob that exists on BOTH paths is
+   the reply token budget - answerMaxTokens yields
+   512 (short) / 1024 (normal) / 2048 (long) /
+   128-2048 (custom), the phone server caps at 2048,
+   and agent steps ask collectChat for up to 2048.
+   Inference threads are NOT a knob anywhere the
+   profile could reach: on the phone they are fixed
+   inside the prebuilt llama bridge (the JNI generate
+   entry takes prompt, maxTokens, temp, seed - no
+   thread count), and on the desktop they are a
+   llama-server launch flag (already a modest 4,
+   changeable only by restarting the model). Context
+   size is likewise fixed at load on both. So the
+   profile is exactly two wired levers, stated in
+   the Settings copy the functions below generate:
+   the reply cap, and pausing editor autocomplete
+   (the most frequent generation the app makes).
+   The numbers ARE the profile - changing them is a
+   code change, not a hidden settings page. */
+const BS_MAX_TOKENS = 512;
+const BS_TOKEN_CEILING = 2048;
+const BS_AUTO_THRESHOLD = 20;
+function bsCapTokens(normal, on) {
+  const n = parseInt(normal, 10);
+  if (!isFinite(n)) return normal;
+  return on ? Math.min(n, BS_MAX_TOKENS) : n;
+}
+function bsAutoShouldArm(pct, charging, suppressed) {
+  return typeof pct === "number" && isFinite(pct) &&
+    pct >= 0 && pct <= 100 &&
+    pct <= BS_AUTO_THRESHOLD && !charging && !suppressed;
+}
+function bsAutoRecovered(pct) {
+  return typeof pct === "number" && isFinite(pct) &&
+    pct > BS_AUTO_THRESHOLD;
+}
+function bsProfileLine() {
+  return "While on: chat replies and agent steps are " +
+    "capped at " + BS_MAX_TOKENS + " tokens (your " +
+    "length settings can ask for up to " +
+    BS_TOKEN_CEILING + "), and editor autocomplete " +
+    "is paused. It applies from the next reply - a " +
+    "reply already streaming keeps the settings it " +
+    "started with. It only changes how much the " +
+    "model generates; it matters most on " +
+    "battery-powered devices.";
+}
+function bsAutoLine() {
+  return "Turn battery saver on automatically when " +
+    "this phone's battery is at " + BS_AUTO_THRESHOLD +
+    "% or lower and not charging. It then stays on " +
+    "until you turn Battery saver generation off. " +
+    "(Phone only; checked when the app starts and " +
+    "before each reply.)";
+}
+function bsChipText(auto) {
+  return auto ? "🍃 battery saver (auto)"
+    : "🍃 battery saver";
+}
+function bsAutoNote(pct) {
+  return "🍃 Battery saver is on: the battery is at " +
+    pct + "% and not charging, so replies are " +
+    "capped at " + BS_MAX_TOKENS + " tokens and " +
+    "autocomplete is paused. Turn Battery saver " +
+    "generation off in Settings to stop.";
+}
+try { window.__ghostBattSaver = { BS_MAX_TOKENS,
+  BS_TOKEN_CEILING, BS_AUTO_THRESHOLD, bsCapTokens,
+  bsAutoShouldArm, bsAutoRecovered, bsProfileLine,
+  bsAutoLine, bsChipText, bsAutoNote }; }
+catch (e) {}
+/*@@BATTERYSAVER-END@@*/
 
 /* ---------------- Roadmap G7: breakpoints ---------------- */
 const breakpoints = new Map();
@@ -4405,6 +4485,14 @@ let infillSeq = 0;
 function scheduleInfill(v) {
   if (!modelUp) return;
   if (!settings.autocomplete) return;
+  /* v3.68.0: battery saver pauses autocomplete - it
+     is the most frequent generation the app makes,
+     so while the saver is on it does not fire. */
+  if (bsActive()) {
+    $("autocompleteState").textContent =
+      "autocomplete: paused (battery saver)";
+    return;
+  }
   /* v3.28 runtime guard: no infill at/above the large
      threshold, checked against the CURRENT doc length
      so a file edited past it stops costing model calls. */
@@ -5719,6 +5807,10 @@ $("acceptChip").onclick = () => acceptGhost(view);
 /* Settings panel (Phase 1.6) */
 $("settingsBtn").onclick = () => {
   $("settingsPanel").classList.toggle("hidden");
+  /* v3.68.0: refresh the battery state the saver
+     panel shows (a low battery may have armed it). */
+  bsMaybeAutoArm(false);
+  bsSyncUi();
   refreshModelDl();
   refreshLlamaDl();
   refreshEmbedDl();
@@ -6681,9 +6773,10 @@ const chatModelSwitcher = msCreateSwitcher({
     saveHistory();
   },
   setLock: setModelSwitchLock,
-  reserveTokens: () => answerMaxTokens(
+  reserveTokens: () => bsCapTokens(answerMaxTokens(
     settings.chatLength, settings.shortAnswers,
     BEHAVIOR.chat.maxTokens, settings.customTokens),
+    bsActive()),
   systemAllowance: () => 1200,
 });
 async function refreshChatModels() {
@@ -10627,6 +10720,10 @@ async function sendChat() {
   const text = ta.value.trim();
   /* v3.48.0: a message may be images alone. */
   if (!text && !pendingImages.length) return;
+  /* v3.68.0: the battery-saver auto-arm check runs
+     before any generation this send may start, so
+     an arm lands ahead of the reply it should cap. */
+  bsMaybeAutoArm(true);
   recordSent(text);
   const slash = parseSlash(text);
   /* v3.63.0: rubber duck mode owns the send while it
@@ -10846,9 +10943,10 @@ async function sendChat() {
      (dividers never ride). The full history stays;
      only the sent window is fitted, and a fit that
      leaves messages out is metered, not silent. */
-  const ansMax = answerMaxTokens(settings.chatLength,
-    settings.shortAnswers, BEHAVIOR.chat.maxTokens,
-    settings.customTokens);
+  const ansMax = bsCapTokens(answerMaxTokens(
+    settings.chatLength, settings.shortAnswers,
+    BEHAVIOR.chat.maxTokens, settings.customTokens),
+    bsActive());
   const fitOpts = {
     ctxTokens: activeModelCtxTokens(),
     systemTokens: msEstTokens(sysContent),
@@ -20629,6 +20727,98 @@ if (setActivityClearEl) {
   };
 }
 
+/* ---------------- Battery saver (v3.68.0) --------------
+   Glue for the @@BATTERYSAVER@@ profile. The manual
+   toggle is settings.battSaver; the auto-arm is a
+   separate latched state (bsAutoArmed) so the
+   Settings checkbox always shows the MANUAL choice
+   while the chat chip shows the EFFECTIVE state.
+   Auto-arm only ever turns the saver ON: turning
+   the toggle off by hand clears both, and suppresses
+   re-arming until the battery recovers past the
+   threshold (bsAutoRecovered). The battery read is
+   the phone bridge's batteryState() - the shell's
+   own sticky-intent reads, the same ones its device
+   warnings trust; where there is no bridge (the
+   desktop) the read is null and auto-arm simply
+   never fires. The profile is applied where each
+   request is BUILT (sendChat, duckSend, collectChat,
+   the model-switch fit reserve), so a reply already
+   streaming keeps the budget it started with and the
+   next one takes the new profile. */
+let bsAutoArmed = false;
+let bsAutoSuppressed = false;
+function bsActive() {
+  return !!settings.battSaver || bsAutoArmed;
+}
+function bsReadBattery() {
+  try {
+    if (window.GhostNative &&
+        window.GhostNative.batteryState) {
+      const raw = window.GhostNative.batteryState();
+      if (raw) {
+        const j = JSON.parse(raw);
+        if (j && typeof j.pct === "number")
+          return { pct: j.pct,
+            charging: !!j.charging };
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+function bsMaybeAutoArm(announce) {
+  if (!settings.battSaverAuto) return;
+  const b = bsReadBattery();
+  if (!b) return;
+  if (bsAutoRecovered(b.pct)) bsAutoSuppressed = false;
+  if (bsActive()) return;
+  if (bsAutoShouldArm(b.pct, b.charging,
+      bsAutoSuppressed)) {
+    bsAutoArmed = true;
+    bsSyncUi();
+    if (announce) addMsg("SYSTEM", bsAutoNote(b.pct));
+  }
+}
+function bsSyncUi() {
+  const chip = $("battSaverChip");
+  if (chip) {
+    chip.classList.toggle("hidden", !bsActive());
+    chip.textContent = bsChipText(
+      bsAutoArmed && !settings.battSaver);
+  }
+  const state = $("battSaverState");
+  if (state)
+    state.textContent = bsAutoArmed &&
+      !settings.battSaver
+      ? "On now (automatic - the battery ran low)."
+      : "";
+  const box = $("setBattSaver");
+  if (box) box.checked = !!settings.battSaver;
+}
+$("battSaverLine").textContent = bsProfileLine();
+$("battSaverAutoTxt").textContent = bsAutoLine();
+$("setBattSaver").checked = !!settings.battSaver;
+$("setBattSaver").onchange = (e) => {
+  settings.battSaver = e.target.checked;
+  if (!settings.battSaver) {
+    /* Manual off wins over an auto-arm, and the
+       auto-arm stays suppressed until the battery
+       recovers past the threshold. */
+    bsAutoArmed = false;
+    bsAutoSuppressed = true;
+  }
+  saveSettings();
+  bsSyncUi();
+};
+$("setBattSaverAuto").checked = !!settings.battSaverAuto;
+$("setBattSaverAuto").onchange = (e) => {
+  settings.battSaverAuto = e.target.checked;
+  saveSettings();
+  bsMaybeAutoArm(true);
+};
+bsSyncUi();
+bsMaybeAutoArm(false);
+
 
 /* ---------------- Input history (v1.78) ------------ */
 let sentList = [];
@@ -22260,12 +22450,19 @@ $("toolZip").onclick = async () => {
    writer): POSTs to /api/chat and concatenates the streamed
    deltas instead of rendering into the chat log. */
 async function collectChat(messages, maxTokens) {
+  /* v3.68.0: one-shot generations (agent steps, plan
+     runs, compaction, the commit drafter) ride this
+     collect, so the battery-saver cap and the
+     auto-arm check live here - no generation path
+     bypasses the profile. */
+  bsMaybeAutoArm(true);
   const r = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       messages, temperature: 0.3,
-      max_tokens: maxTokens || 1024 }),
+      max_tokens: bsCapTokens(maxTokens || 1024,
+        bsActive()) }),
   });
   const text = await r.text();
   let out = "";
@@ -34654,6 +34851,10 @@ function duckVoiceFinalCb(text) {
 }
 async function duckSend(text, opts) {
   const summarizing = !!(opts && opts.summarize);
+  /* v3.68.0: the voice path reaches duckSend without
+     passing sendChat, so the auto-arm check rides
+     here too (it can only arm once). */
+  bsMaybeAutoArm(true);
   if (!modelUp) {
     /* Entry is gated on the model too; this is the
        mid-session case (model stopped, or a voice
@@ -34671,9 +34872,10 @@ async function duckSend(text, opts) {
     duck: true });
   maybeAutoName(text);
   saveHistory();
-  const ansMax = answerMaxTokens(settings.chatLength,
-    settings.shortAnswers, BEHAVIOR.chat.maxTokens,
-    settings.customTokens);
+  const ansMax = bsCapTokens(answerMaxTokens(
+    settings.chatLength, settings.shortAnswers,
+    BEHAVIOR.chat.maxTokens, settings.customTokens),
+    bsActive());
   const fitOpts = {
     ctxTokens: activeModelCtxTokens(),
     systemTokens: msEstTokens(DUCK_SYSTEM),

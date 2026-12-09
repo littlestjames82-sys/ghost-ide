@@ -1,9 +1,9 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.67.0.apk",
- "notes": "3.67.0: Ambient AI commit messages. With changes staged and the commit box empty and untouched, a draft message is generated locally from the staged diff and shown as ghost text (placeholder, never the box's value): Tab or Use draft accepts it, typing replaces it, Esc dismisses it for that staged set. Styled on the project's own recent commit subjects; body only on large diffs; a stated size ceiling declines with the reason. The manual AI button triggers the same flow. No new routes, no new permissions.",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.68.0.apk",
+ "notes": "3.68.0: Battery-saver generation profile. One Settings toggle, Battery saver generation: while it is on, chat replies and agent steps are capped at 512 tokens (your length settings can ask for up to 2,048) and editor autocomplete is paused - the two generation levers that actually exist on both the phone and the desktop. The cap applies from the next reply and never changes a reply already streaming; the chat header shows a leaf chip while the saver is on. An optional second setting turns the saver on automatically when the phone battery is at 20% or lower and not charging; it only ever turns the saver on. No new routes, no new permissions.",
  "publishedAt": "2026-12-09T00:00:00Z",
- "sha256": "fda8862ffc4bc6c3aca7e87c6b3305259e4165d4f3fcace7556600169ff71bf6",
- "sizeBytes": 23109597,
- "version": "3.67.0",
- "versionCode": 266
+ "sha256": "319a9f49881ee54c3db641d4968b0a49a38022840e3b510d68a2fac7a3ce0dd2",
+ "sizeBytes": 23113693,
+ "version": "3.68.0",
+ "versionCode": 267
 }

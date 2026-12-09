@@ -1,14 +1,14 @@
 {
  "android": {
-  "version": "3.67.0",
-  "versionCode": 266
+  "version": "3.68.0",
+  "versionCode": 267
  },
  "desktop": {
   "manifest": "https://downloads.ghostdeveloperstudio.com/latest.json",
-  "version": "3.67.0"
+  "version": "3.68.0"
  },
- "latest": "3.67.0",
- "notes": "3.67.0: Ambient AI commit messages. When changes are staged and the commit message box is empty and untouched, Ghost drafts a commit message from the staged diff and shows it as ghost text - the box's placeholder, never its value - so it cannot be committed by accident. Tab or the Use draft button accepts it as your own editable text; typing replaces it; Esc dismisses it for that staged set (a different set may draft again). The draft is styled on your project's own recent commit subjects (Conventional Commits prefixes if that is what the history uses, plain lines if plain), asks for a body only on large diffs, and is generated locally by the loaded model in one plain completion - no agent run, no staging, no committing is ever done for you. The staged diff comes from a new ?staged=1 form of the existing diff endpoint on both servers; over a stated size ceiling the draft declines with the reason in a one-line hint. The old manual AI button now triggers the same ghost flow instead of filling the box.",
+ "latest": "3.68.0",
+ "notes": "3.68.0: Battery-saver generation profile. One Settings toggle, Battery saver generation: while it is on, chat replies and agent steps are capped at 512 tokens (your length settings can ask for up to 2,048) and editor autocomplete is paused - the two generation levers that actually exist on both the phone and the desktop. The cap is applied where each request is built, so it takes effect from the next reply and never changes a reply already streaming; the chat header shows a leaf chip while the saver is on. A second, optional setting turns the saver on automatically when the phone's battery is at 20% or lower and not charging (read through the same battery signal the phone's own device warnings use); it only ever turns the saver on - turning the toggle off by hand wins, and it will not re-arm until the battery recovers. Inference threads and context size are not part of the profile: on the phone they are fixed inside the on-device engine with no setting reaching them, and on the desktop the thread count is a launch flag already set to a modest 4. No new routes, no new permissions.",
  "url": "https://github.com/littlestjames82-sys/ghost-ide/releases",
- "version": "3.67.0"
+ "version": "3.68.0"
 }
