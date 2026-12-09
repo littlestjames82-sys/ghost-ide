@@ -182,11 +182,11 @@ ck("VISION phone: the system file picker is " +
    count(manifestXml, "<uses-permission") === 8);
 ck("VISION versions: manifest + both servers at " +
    "3.64.0 / 259",
-   manifestXml.includes('android:versionName="3.69.0"') &&
-   manifestXml.includes('android:versionCode="268"') &&
-   serverPy.includes('APP_VERSION = "3.69.0"') &&
+   manifestXml.includes('android:versionName="3.70.0"') &&
+   manifestXml.includes('android:versionCode="269"') &&
+   serverPy.includes('APP_VERSION = "3.70.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.69.0";'));
+     'static final String VERSION = "3.70.0";'));
 ck("VISION census: no new routes on either " +
    "server (206 desktop / 142 Java)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 220 &&

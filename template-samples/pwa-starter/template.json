@@ -1,0 +1,14 @@
+{
+  "id": "pwa-starter",
+  "label": "PWA starter",
+  "blurb": "installable web app skeleton (manifest + service worker)",
+  "main": "index.html",
+  "starter": "This is {{name}}, a new installable web app. Read index.html, manifest.json and sw.js, then help me turn the placeholder page into the real thing.",
+  "files": [
+    "index.html",
+    "manifest.json",
+    "sw.js",
+    "style.css",
+    "README.md"
+  ]
+}

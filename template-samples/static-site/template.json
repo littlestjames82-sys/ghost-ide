@@ -1,0 +1,12 @@
+{
+  "id": "static-site",
+  "label": "Static site",
+  "blurb": "one-page site skeleton (the studio pattern)",
+  "main": "index.html",
+  "starter": "This is {{name}}, a new static site. Read index.html and style.css, then help me write the real copy for the 'What we do' section.",
+  "files": [
+    "index.html",
+    "style.css",
+    "README.md"
+  ]
+}

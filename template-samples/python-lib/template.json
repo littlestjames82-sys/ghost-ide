@@ -1,0 +1,13 @@
+{
+  "id": "python-lib",
+  "label": "Python library + tests",
+  "blurb": "package layout with a passing test suite",
+  "main": "{{pkg}}/core.py",
+  "starter": "This is {{name}}, a new Python library. The package is in {{pkg}}/ with tests in tests/. Suggest a first useful function to add, with tests.",
+  "files": [
+    "{{pkg}}/__init__.py",
+    "{{pkg}}/core.py",
+    "tests/test_core.py",
+    "README.md"
+  ]
+}

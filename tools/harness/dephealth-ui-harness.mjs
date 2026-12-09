@@ -230,10 +230,10 @@ ck("DEPHEALTH train: build.sh stages the snapshot into the APK + self-checks it"
    buildSh.includes("web/dep-snapshot.json") &&
    buildSh.includes('for f in app.js changelog.json index.html style.css dep-snapshot.json'));
 ck("DEPHEALTH train: versions on 3.64.0 / 259",
-   serverPy.includes('APP_VERSION = "3.69.0"') &&
-   ideServer.includes('static final String VERSION = "3.69.0";') &&
-   manifestXml.includes('android:versionCode="268"') &&
-   manifestXml.includes('android:versionName="3.69.0"'));
+   serverPy.includes('APP_VERSION = "3.70.0"') &&
+   ideServer.includes('static final String VERSION = "3.70.0";') &&
+   manifestXml.includes('android:versionCode="269"') &&
+   manifestXml.includes('android:versionName="3.70.0"'));
 
 console.log("DEPHEALTH (v3.42): " + passed + " passed, " + failed + " failed");
 process.exit(failed ? 1 : 0);

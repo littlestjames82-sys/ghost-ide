@@ -1,0 +1,12 @@
+{
+  "id": "node-cli",
+  "label": "Node CLI",
+  "blurb": "dependency-free Node tool (ES modules)",
+  "main": "index.mjs",
+  "starter": "This is {{name}}, a new Node CLI with no dependencies. Read index.mjs, then suggest the first real feature to build.",
+  "files": [
+    "index.mjs",
+    "package.json",
+    "README.md"
+  ]
+}

@@ -143,11 +143,11 @@ ck("CM servers: ?staged=1 is a parameter extension " +
      '"staged"))') &&
    ideServer.includes('"--cached", "--no-color"'));
 ck("CM train: version sources at 3.67.0 / 266",
-   manifestXml.includes('android:versionName="3.69.0"') &&
-   manifestXml.includes('android:versionCode="268"') &&
-   serverPy.includes('APP_VERSION = "3.69.0"') &&
+   manifestXml.includes('android:versionName="3.70.0"') &&
+   manifestXml.includes('android:versionCode="269"') &&
+   serverPy.includes('APP_VERSION = "3.70.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.69.0";'));
+     'static final String VERSION = "3.70.0";'));
 
 /* ---------- (a) prompt construction ---------- */
 const conv = ["feat: add export button",

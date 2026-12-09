@@ -1,0 +1,11 @@
+{
+  "id": "gguf-tool",
+  "label": "GGUF tool script",
+  "blurb": "Python script that talks to your local model",
+  "main": "gguf_tool.py",
+  "starter": "This is {{name}}, a small tool that talks to a local llama.cpp server. Read gguf_tool.py and suggest one improvement.",
+  "files": [
+    "gguf_tool.py",
+    "README.md"
+  ]
+}

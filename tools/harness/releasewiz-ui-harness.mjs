@@ -87,11 +87,11 @@ ck("RELEASEWIZ servers: annotated tag message + tag dates on both",
    ideServer.includes('"-m", tmsg') &&
    ideServer.includes("creatordate:unix"));
 ck("RELEASEWIZ train: versions on 3.64.0 / 259, permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.69.0"') &&
+   serverPy.includes('APP_VERSION = "3.70.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.69.0";') &&
-   manifestXml.includes('android:versionName="3.69.0"') &&
-   manifestXml.includes('android:versionCode="268"') &&
+     'static final String VERSION = "3.70.0";') &&
+   manifestXml.includes('android:versionName="3.70.0"') &&
+   manifestXml.includes('android:versionCode="269"') &&
    (manifestXml.match(/uses-permission/g) || []).length === 8);
 
 /* ---------- live drive of the block ---------- */

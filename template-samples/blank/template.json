@@ -1,0 +1,10 @@
+{
+  "id": "blank",
+  "label": "Blank",
+  "blurb": "just a README and a starter prompt",
+  "main": "README.md",
+  "starter": "This is {{name}}, a blank project. Ask me what I want to build, then help me plan the first files.",
+  "files": [
+    "README.md"
+  ]
+}

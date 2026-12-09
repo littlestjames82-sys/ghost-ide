@@ -134,7 +134,7 @@ ck("SCHED py: the scheduler thread starts in main and " +
    serverPy.includes('DATA_DIR / "backup-schedules.json"') &&
    serverPy.includes('DATA_DIR / "backup-sched.key"'));
 ck("SCHED py: version train at 3.64.0",
-   serverPy.includes('APP_VERSION = "3.69.0"'));
+   serverPy.includes('APP_VERSION = "3.70.0"'));
 
 /* ---------- phone ---------- */
 ck("SCHED java: the three schedule routes exist in " +
