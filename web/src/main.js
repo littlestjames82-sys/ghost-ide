@@ -9922,7 +9922,8 @@ function loadHistory() {
     if (m.role !== "user" && m.role !== "assistant") continue;
     history.push(m);
     if (m.role === "user") {
-      const body = addMsg("YOU", m.content);
+      const body = addMsg("YOU", m.content, false,
+        duckBadgeFor(m));
       attachEditBtn(body.parentElement, history.length - 1);
       /* v3.48.0: stored attachments render back
          with their remove buttons. */
@@ -9930,7 +9931,8 @@ function loadHistory() {
         visRenderMsgImages(body.parentElement, m,
           history.length - 1);
     } else {
-      renderRich(addMsg("GHOST", ""), m.content);
+      renderRich(addMsg("GHOST", "", false,
+        duckBadgeFor(m)), m.content);
     }
   }
   if (!items.length) addMsg("GHOST", GREETING);
@@ -10066,12 +10068,15 @@ function renderRich(el, text) {
   }
 }
 
-function addMsg(who, text, stamp) {
+function addMsg(who, text, stamp, badge) {
   const wrap = document.createElement("div");
   wrap.className = "msg";
   const w = document.createElement("div");
   w.className = "who";
-  w.textContent = who;
+  /* v3.63.0: an optional badge rides the who line
+     (the rubber duck's messages carry 🦆 so a duck
+     stretch of the transcript reads as one). */
+  w.textContent = badge ? who + " " + badge : who;
   if (settings.timestamps && stamp) {
     const st = document.createElement("span");
     st.className = "stamp";
@@ -10098,6 +10103,28 @@ async function sendChat() {
   if (!text && !pendingImages.length) return;
   recordSent(text);
   const slash = parseSlash(text);
+  /* v3.63.0: rubber duck mode owns the send while it
+     is on. This check sits after the slash PARSE but
+     before the slash dispatch and the plan/agent
+     branches: duckRoute answers "duck" whenever the
+     duck is on, whatever the Agent/Plan toggles say,
+     so no tool path (agent, plan, slash) can fire
+     from a duck send - the message goes to the duck
+     as words, slash-shaped or not. Attached images
+     stay attached for the next normal message,
+     exactly as on the plan/agent paths. */
+  if (duckRoute(duckOnState(), null) === "duck") {
+    if (pendingImages.length)
+      addMsg("SYSTEM", "Note: " + pendingImages.length +
+        " attached image(s) were not sent - the duck " +
+        "only listens. They stay attached for your " +
+        "next normal message.");
+    ta.value = "";
+    clearChatDraft();
+    updateChatCount();
+    duckSend(text);
+    return;
+  }
   if (slash) {
     ta.value = "";
     clearChatDraft();
@@ -32499,6 +32526,11 @@ function endVoicePromptSession(restore) {
   setVoiceMicListening(false);
 }
 function toggleVoicePrompt() {
+  /* v3.63.0: while a rubber-duck listening session
+     owns the recogniser, the composer mic stands
+     down - one recogniser, one owner. */
+  if (window.__ghostDuckVoice &&
+      window.__ghostDuckVoice.owns()) return;
   if (voicePromptSession) {
     /* Second tap: ask the recogniser to stop; its
        final result (or an error state) ends the
@@ -32520,6 +32552,13 @@ function toggleVoicePrompt() {
   }
 }
 window.__ghostVoicePromptState = (state, kind) => {
+  /* v3.63.0: a duck listening session owns these
+     callbacks while it is live (see @@DUCKMODE@@). */
+  if (window.__ghostDuckVoice &&
+      window.__ghostDuckVoice.owns()) {
+    window.__ghostDuckVoice.state(state, kind);
+    return;
+  }
   if (state === "listening") {
     if (!voicePromptSession) {
       const box = $("chatText");
@@ -32536,12 +32575,22 @@ window.__ghostVoicePromptState = (state, kind) => {
   setVoiceStatus(voiceStateMessage(state, kind));
 };
 window.__ghostVoicePromptPartial = (text) => {
+  if (window.__ghostDuckVoice &&
+      window.__ghostDuckVoice.owns()) {
+    window.__ghostDuckVoice.partial(text);
+    return;
+  }
   if (!voicePromptSession) return;
   const box = $("chatText");
   if (box) box.value = voicePartialText(
     voicePromptSession.base, text);
 };
 window.__ghostVoicePromptFinal = (text) => {
+  if (window.__ghostDuckVoice &&
+      window.__ghostDuckVoice.owns()) {
+    window.__ghostDuckVoice.final(text);
+    return;
+  }
   if (!voicePromptSession) return;
   const box = $("chatText");
   const base = voicePromptSession.base;
@@ -32568,6 +32617,541 @@ try {
     toggleVoicePrompt };
 } catch (e) {}
 /*@@VOICEPROMPT-END@@*/
+
+/*@@DUCKMODE@@*/
+/* v3.63.0 Rubber-duck voice mode: the pure decisions.
+   The audit this hangs on (all verified in the tree):
+   - Speech INPUT is the phone's native recogniser
+     through the GhostVoice bridge: the composer path
+     (startComposerDictation) runs an in-process
+     SpeechRecognizer, on-device where the phone
+     offers one (the native side reports the kind,
+     "device" or the system service - the web layer
+     never guesses which), the system speech service
+     otherwise, and that service may use the network.
+     Desktop has no recogniser at all.
+   - Speech OUTPUT already exists as the web layer's
+     speechSynthesis + the @@SPEAK@@ flattener (the
+     per-message Speak buttons); there is no native
+     TTS bridge, and none is needed.
+   - A "Rubber duck" chat STYLE exists in CHAT_STYLES,
+     but a style is only a prompt suffix: it cannot
+     disable the agent, has no voice loop and leaves
+     no mark on the transcript. Duck MODE is the real
+     thing: its own system prompt on the plain chat
+     stream, the tool paths unreachable, a voice loop,
+     badges and dividers in the saved history.
+   This block is pure: the persona text, the privacy
+   lines (which must match the recogniser truth
+   above), the send routing decision, and the voice
+   state machine. The glue after it wires the DOM,
+   the chat stream and the native callbacks. */
+const DUCK_SYSTEM =
+  "You are a rubber duck, a listening partner inside " +
+  "a code editor. The programmer is talking a " +
+  "problem through out loud to understand it better, " +
+  "not asking you to solve it. Your job: listen, " +
+  "reflect back what you heard in your own words, " +
+  "say what you understood and what is still " +
+  "unclear, and ask exactly ONE clarifying question " +
+  "at the end of each reply - the question whose " +
+  "answer would help the most. Hard rules while " +
+  "you are the duck: Never write code - no code " +
+  "blocks, no snippets, no patches, no commands to " +
+  "run. Never edit files, never run tools, and " +
+  "never claim you changed, checked or saw anything " +
+  "in the project: you cannot, and you do not have " +
+  "the project in front of you, only what the " +
+  "programmer tells you. Do not hand over a solution " +
+  "or a step-by-step fix. If the programmer asks " +
+  "you to just write the code, remind them the duck " +
+  "only listens and invite them to leave duck mode " +
+  "and ask Ghost normally. Keep replies short " +
+  "enough to be spoken aloud: a few sentences, then " +
+  "your one question.";
+const DUCK_PRIVACY_INTRO =
+  "Before you talk: dictation runs through the " +
+  "phone's speech recogniser. If your phone has " +
+  "the on-device recogniser, your voice stays on " +
+  "this phone. If it does not, the system speech " +
+  "service hears you and it may use the network. " +
+  "The line above the Talk button always says " +
+  "which one is live - the duck never guesses.";
+const DUCK_INTRO =
+  "🦆 Duck mode: tell me the problem out loud (or " +
+  "type it). I will reflect back what I heard and " +
+  "ask one clarifying question at a time. I will " +
+  "not write code, edit files or run anything, " +
+  "and I cannot see your project - only what you " +
+  "tell me. Slash commands, Agent mode and Plan " +
+  "mode are off while the duck is on.\n" +
+  DUCK_PRIVACY_INTRO;
+function duckPrivacyLine(kind) {
+  if (kind === "device")
+    return "Voice: on-device recognition - your " +
+      "voice stays on this phone.";
+  if (kind === "system")
+    return "Voice: the system speech service is " +
+      "hearing you, and it may use the network - " +
+      "recognition is not on-device.";
+  return "Voice: the phone's speech recogniser " +
+    "reports which recognition is live when you " +
+    "tap Talk.";
+}
+function duckExplainMissing(what) {
+  if (what === "stt")
+    return "Voice input is not available here: it " +
+      "needs the phone's speech recogniser, which " +
+      "this device or browser does not offer. The " +
+      "duck still works - type instead.";
+  if (what === "tts")
+    return "Spoken replies are not available on " +
+      "this device (no speech synthesis), so the " +
+      "duck's replies stay on screen as text.";
+  return "";
+}
+/* The send routing decision: while the duck is on,
+   EVERY send is a duck send, whatever the Agent and
+   Plan toggles say - that is what makes the tool
+   paths unreachable from a duck send. */
+function duckRoute(on, toggles) {
+  return on ? "duck" : "normal";
+}
+function duckDivider(on) {
+  return on
+    ? "🦆 Rubber duck mode on - Ghost is listening, " +
+      "not coding. Agent, Plan and slash commands " +
+      "are off."
+    : "🦆 Rubber duck mode off - back to normal " +
+      "Ghost.";
+}
+function duckSummarizeText() {
+  return "Please summarise the problem as you now " +
+    "understand it: what I am trying to do, where " +
+    "I am stuck, and the open questions. Plain " +
+    "words, no code - I will use this summary " +
+    "after I leave duck mode.";
+}
+function duckBadgeFor(entry) {
+  if (!entry || !entry.duck) return "";
+  return entry.duck === "note" ? "🦆 summary" : "🦆";
+}
+/* The voice loop as a pure state machine.
+   States: idle, listening, thinking, speaking.
+   Events: mic, stop, sttFinal, sttError, replyDone,
+   speechEnd, modeOff. caps: { stt, tts, handsFree,
+   speak }. Actions are names the glue performs;
+   "send" and "showError" are markers - the send is
+   driven by the native final callback itself and
+   the error text by the native state line, so the
+   glue only records them. Barge-in: mic while
+   speaking cancels the speech and listens. */
+function duckVoiceStep(state, event, caps) {
+  const c = caps || {};
+  if (event === "modeOff")
+    return { state: "idle",
+      actions: ["cancelSpeech", "stopListen"] };
+  switch (state) {
+    case "listening":
+      if (event === "sttFinal")
+        return { state: "thinking", actions: ["send"] };
+      if (event === "sttError")
+        return { state: "idle", actions: ["showError"] };
+      if (event === "mic" || event === "stop")
+        return { state: "idle", actions: ["stopListen"] };
+      return { state: "listening", actions: [] };
+    case "thinking":
+      if (event === "replyDone") {
+        if (c.speak && c.tts)
+          return { state: "speaking", actions: ["speak"] };
+        if (c.handsFree && c.stt)
+          return { state: "listening",
+            actions: ["startListen"] };
+        return { state: "idle", actions: [] };
+      }
+      if (event === "stop")
+        return { state: "idle", actions: ["abort"] };
+      return { state: "thinking", actions: [] };
+    case "speaking":
+      if (event === "mic")
+        return c.stt
+          ? { state: "listening",
+              actions: ["cancelSpeech", "startListen"] }
+          : { state: "idle", actions: ["cancelSpeech"] };
+      if (event === "stop")
+        return { state: "idle", actions: ["cancelSpeech"] };
+      if (event === "speechEnd")
+        return (c.handsFree && c.stt)
+          ? { state: "listening", actions: ["startListen"] }
+          : { state: "idle", actions: [] };
+      return { state: "speaking", actions: [] };
+    default: /* idle */
+      if (event === "mic")
+        return c.stt
+          ? { state: "listening", actions: ["startListen"] }
+          : { state: "idle", actions: ["explainStt"] };
+      return { state: "idle", actions: [] };
+  }
+}
+try { window.__ghostDuck = { DUCK_SYSTEM, DUCK_INTRO,
+  DUCK_PRIVACY_INTRO, duckPrivacyLine,
+  duckExplainMissing, duckRoute, duckDivider,
+  duckSummarizeText, duckBadgeFor, duckVoiceStep }; }
+catch (e) {}
+/*@@DUCKMODE-END@@*/
+
+/* v3.63.0 duck glue: mode state, the duck send (the
+   plain chat stream carrying ONLY the duck system
+   prompt - no persona suffix, no project context,
+   no attachments - plus the fitted history), and
+   the voice loop. The loop rides the composer
+   recogniser's native callbacks while a duck
+   listening session owns them (the VOICEPROMPT
+   callbacks delegate above); the composer box is
+   never touched by a duck session, and a duck final
+   sends straight to the duck - talking to the duck
+   is the one place review-before-send would break
+   the conversation. */
+let duckOn = false;
+let duckVoiceState = "idle";
+let duckKind = null;
+let duckListenLive = false;
+let duckPriorToggles = null;
+let duckCapsForce = null;
+let duckLastReply = "";
+function duckOnState() { return duckOn; }
+function duckCaps() {
+  const hf = $("duckHandsFree"), sp = $("duckSpeak");
+  return {
+    stt: duckCapsForce ? !!duckCapsForce.stt
+      : voicePromptAvailable(),
+    tts: duckCapsForce ? !!duckCapsForce.tts
+      : ("speechSynthesis" in window),
+    handsFree: !!(hf && hf.checked),
+    speak: !!(sp && sp.checked),
+  };
+}
+function duckCapsForced(v) {
+  duckCapsForce = v || null;
+  duckRenderVoice();
+}
+function duckSetStatus(text) {
+  const el = $("duckStatus");
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("hidden", !text);
+}
+function duckRenderVoice() {
+  const mic = $("duckMic");
+  if (mic) {
+    mic.classList.toggle("listening",
+      duckVoiceState === "listening");
+    mic.classList.toggle("speaking",
+      duckVoiceState === "speaking");
+    mic.textContent =
+      duckVoiceState === "listening"
+        ? "⏹ Listening…" : "🎤 Talk";
+  }
+  const pv = $("duckPrivacy");
+  if (pv) pv.textContent = duckPrivacyLine(duckKind);
+}
+function duckVoiceAction(a) {
+  if (a === "startListen") duckStartListen();
+  else if (a === "stopListen") duckStopListen();
+  else if (a === "cancelSpeech") {
+    try { speechSynthesis.cancel(); } catch (e) {}
+  } else if (a === "explainStt")
+    duckSetStatus(duckExplainMissing("stt"));
+  else if (a === "speak") duckSpeakLast();
+  else if (a === "abort") {
+    if (chatAbort) chatAbort.abort();
+  }
+  /* "send" / "showError": markers, see the block. */
+}
+function duckVoiceEvent(event) {
+  const r = duckVoiceStep(duckVoiceState, event,
+    duckCaps());
+  duckVoiceState = r.state;
+  for (const a of r.actions) duckVoiceAction(a);
+  duckRenderVoice();
+}
+function duckStartListen() {
+  if (!duckCaps().stt) {
+    duckVoiceState = "idle";
+    duckSetStatus(duckExplainMissing("stt"));
+    duckRenderVoice();
+    return;
+  }
+  if (voicePromptSession) {
+    duckVoiceState = "idle";
+    duckSetStatus("The composer dictation is " +
+      "already running - stop it before talking " +
+      "to the duck.");
+    duckRenderVoice();
+    return;
+  }
+  duckListenLive = true;
+  try {
+    window.GhostVoice.startComposerDictation();
+  } catch (e) {
+    duckListenLive = false;
+    duckVoiceState = "idle";
+    duckSetStatus(voiceStateMessage("error"));
+    duckRenderVoice();
+  }
+}
+function duckStopListen() {
+  if (!duckListenLive) return;
+  /* The native side still delivers the final result
+     (or an error state) through the callbacks, and
+     those end the session; ownership stays with the
+     duck until one arrives. */
+  try { window.GhostVoice.stopComposerDictation(); }
+  catch (e) { duckListenLive = false; }
+}
+function duckSpeakLast() {
+  if (!duckCaps().tts || !duckLastReply) {
+    duckVoiceEvent("speechEnd");
+    return;
+  }
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(
+      speakText(duckLastReply));
+    u.onend = () => duckVoiceEvent("speechEnd");
+    u.onerror = () => duckVoiceEvent("speechEnd");
+    speechSynthesis.speak(u);
+  } catch (e) { duckVoiceEvent("speechEnd"); }
+}
+function duckVoiceStateCb(state, kind) {
+  if (state === "listening") {
+    if (kind) duckKind = kind;
+    duckSetStatus(voiceStateMessage("listening",
+      duckKind));
+    duckRenderVoice();
+    return;
+  }
+  /* Every other native state ends the session; if
+     the duck was still listening, no final is
+     coming, so the loop hears it as an STT end
+     with the native line shown verbatim. */
+  duckListenLive = false;
+  if (duckVoiceState === "listening") {
+    duckVoiceEvent("sttError");
+    duckSetStatus(voiceStateMessage(state, kind));
+  }
+}
+function duckVoicePartialCb(text) {
+  if (duckVoiceState !== "listening") return;
+  duckSetStatus("Hearing: " + String(text == null
+    ? "" : text));
+}
+function duckVoiceFinalCb(text) {
+  const wasListening = duckVoiceState === "listening";
+  duckListenLive = false;
+  if (!wasListening) { duckRenderVoice(); return; }
+  const heard = String(text == null ? "" : text)
+    .trim();
+  if (!heard) {
+    duckVoiceEvent("sttError");
+    duckSetStatus(voiceStateMessage("nomatch",
+      duckKind));
+    return;
+  }
+  duckVoiceEvent("sttFinal");
+  duckSend(heard);
+}
+async function duckSend(text, opts) {
+  const summarizing = !!(opts && opts.summarize);
+  if (!modelUp) {
+    /* Entry is gated on the model too; this is the
+       mid-session case (model stopped, or a voice
+       final landing after it went down). */
+    addMsg("SYSTEM", "Model is down - hit Start " +
+      "model first.");
+    duckVoiceState = "idle";
+    duckRenderVoice();
+    return;
+  }
+  duckVoiceState = "thinking";
+  duckRenderVoice();
+  addMsg("YOU", text, true, "🦆");
+  history.push({ role: "user", content: text,
+    duck: true });
+  maybeAutoName(text);
+  saveHistory();
+  const ansMax = answerMaxTokens(settings.chatLength,
+    settings.shortAnswers, BEHAVIOR.chat.maxTokens,
+    settings.customTokens);
+  const fitOpts = {
+    ctxTokens: activeModelCtxTokens(),
+    systemTokens: msEstTokens(DUCK_SYSTEM),
+    reserveTokens: ansMax };
+  const fitted = msHistoryForModel(history,
+    settings.historyTurns, fitOpts);
+  const messages = [{ role: "system",
+      content: DUCK_SYSTEM },
+    ...fitted.kept.map(visWireMessage)];
+  const body = addMsg("GHOST", "", true, "🦆");
+  let full = "";
+  chatAbort = new AbortController();
+  const sendBtn = $("chatSend");
+  sendBtn.textContent = "■ Stop";
+  sendBtn.onclick = () => {
+    if (chatAbort) chatAbort.abort(); };
+  /* v3.40.0 a11y, same as sendChat: mute the live
+     region for the stream, announce once at the end. */
+  $("chatLog").setAttribute("aria-live", "off");
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: chatAbort.signal,
+      body: JSON.stringify({ messages, stream: true,
+        max_tokens: ansMax,
+        temperature: settings.temperature }),
+    });
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const data = line.slice(6);
+        if (data === "[DONE]") continue;
+        try {
+          const j = JSON.parse(data);
+          const delta =
+            j.choices?.[0]?.delta?.content || "";
+          full += delta;
+          body.textContent = full;
+          const logS = $("chatLog");
+          if (shouldChatScroll(settings.autoScroll,
+              isNearBottom(logS.scrollTop,
+                logS.clientHeight, logS.scrollHeight)))
+            logS.scrollTop = logS.scrollHeight;
+        } catch (e) { /* partial line; wait */ }
+      }
+    }
+  } catch (e) {
+    if (e && e.name === "AbortError")
+      full += "\n\n(stopped)";
+    else
+      full = full || ("(error talking to the " +
+        "model: " + e + ")");
+  }
+  chatAbort = null;
+  sendBtn.textContent = "Send";
+  sendBtn.onclick = sendChat;
+  renderRich(body, full);
+  history.push({ role: "assistant", content: full,
+    duck: summarizing ? "note" : true });
+  saveHistory();
+  $("chatLog").setAttribute("aria-live", "polite");
+  a11yAnnounce("The duck answered.");
+  duckLastReply = full;
+  if (summarizing) {
+    /* The summary is a note to read, not a reply to
+       hear out: the loop parks and the mode exits. */
+    duckVoiceState = "idle";
+    duckRenderVoice();
+    duckSetMode(false);
+  } else {
+    duckVoiceEvent("replyDone");
+  }
+}
+function duckSetMode(on) {
+  const tgl = $("duckToggle");
+  if (on) {
+    if (!modelUp) {
+      if (tgl) tgl.checked = false;
+      addMsg("SYSTEM", "The duck needs the model: " +
+        "hit Start model first, then flip the " +
+        "duck on.");
+      return;
+    }
+    if (duckOn) return;
+    duckOn = true;
+    duckPriorToggles = {
+      agent: $("agentToggle")
+        ? $("agentToggle").checked : false,
+      plan: $("planToggle")
+        ? $("planToggle").checked : false,
+    };
+    for (const id of ["agentToggle", "planToggle"]) {
+      const el = $(id);
+      if (el) { el.checked = false; el.disabled = true; }
+    }
+    history.push({ role: "divider",
+      content: duckDivider(true) });
+    addMsg("SYSTEM", duckDivider(true));
+    addMsg("SYSTEM", DUCK_INTRO);
+    saveHistory();
+  } else {
+    if (!duckOn) return;
+    duckVoiceEvent("modeOff");
+    duckOn = false;
+    duckListenLive = false;
+    duckVoiceState = "idle";
+    for (const id of ["agentToggle", "planToggle"]) {
+      const el = $(id);
+      if (el) el.disabled = false;
+    }
+    if (duckPriorToggles) {
+      if ($("agentToggle"))
+        $("agentToggle").checked =
+          duckPriorToggles.agent;
+      if ($("planToggle"))
+        $("planToggle").checked = duckPriorToggles.plan;
+      duckPriorToggles = null;
+    }
+    history.push({ role: "divider",
+      content: duckDivider(false) });
+    addMsg("SYSTEM", duckDivider(false));
+    saveHistory();
+  }
+  const bar = $("duckBar");
+  if (bar) bar.classList.toggle("hidden", !duckOn);
+  if (tgl) tgl.checked = duckOn;
+  duckRenderVoice();
+  if (duckOn) {
+    const caps = duckCaps();
+    if (!caps.stt)
+      duckSetStatus(duckExplainMissing("stt"));
+    else if (!caps.tts)
+      duckSetStatus(duckExplainMissing("tts"));
+    else duckSetStatus("");
+  }
+}
+try {
+  const tgl = $("duckToggle");
+  if (tgl) tgl.onchange = () =>
+    duckSetMode(tgl.checked);
+  const mic = $("duckMic");
+  if (mic) mic.onclick = () => {
+    if (duckOn) duckVoiceEvent("mic"); };
+  const stop = $("duckStop");
+  if (stop) stop.onclick = () => {
+    if (duckOn) duckVoiceEvent("stop"); };
+  const sum = $("duckSummarize");
+  if (sum) sum.onclick = () => {
+    if (!duckOn || duckVoiceState === "thinking")
+      return;
+    duckSend(duckSummarizeText(),
+      { summarize: true });
+  };
+  window.__ghostDuckVoice = {
+    owns: () => duckListenLive,
+    state: duckVoiceStateCb,
+    partial: duckVoicePartialCb,
+    final: duckVoiceFinalCb };
+  window.__ghostDuckCapsForced = duckCapsForced;
+} catch (e) {}
 
 /* ---------------- Roadmap G16: pair mode ----------------
    Two devices, one workspace: everyone opens the SAME

@@ -171,7 +171,7 @@ class ModelSwitchServerCase(unittest.TestCase):
     def test_chat_switch_swaps_and_rolls_back(self):
         port = self.start_server()
         st, health = call(port, "GET", "/api/health")
-        self.assertEqual(health["version"], "3.62.0")
+        self.assertEqual(health["version"], "3.63.0")
 
         alpha = self.import_model(port, "alpha.gguf")
         beta = self.import_model(port, "beta.gguf")
