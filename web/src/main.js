@@ -5,7 +5,8 @@ import { EditorState, StateEffect, StateField, Prec, Compartment,
   RangeSet, EditorSelection } from "@codemirror/state";
 import { basicSetup } from "codemirror";
 import { indentWithTab, toggleComment, copyLineDown, moveLineUp,
-  moveLineDown, deleteLine, insertTab, undo, cursorCharLeft,
+  moveLineDown, deleteLine, insertTab, undo, redo, undoDepth,
+  redoDepth, cursorCharLeft,
   cursorCharRight } from "@codemirror/commands";
 import { javascript } from "@codemirror/lang-javascript";
 import { python } from "@codemirror/lang-python";
@@ -684,6 +685,8 @@ const settings = Object.assign(
     agentRepairRounds: 3, agentMaxSteps: 50,
     agentStepsChosen: false, lsp: true,
     battSaver: false, battSaverAuto: false,
+    gestures: true, gestureTwo: "undo",
+    gestureThree: "redo",
     activityLog: true },
   JSON.parse(localStorage.getItem("ghostide-settings") || "{}"));
 /*@@AUTOSAVE@@*/
@@ -786,6 +789,170 @@ try { window.__ghostBattSaver = { BS_MAX_TOKENS,
   bsAutoLine, bsChipText, bsAutoNote }; }
 catch (e) {}
 /*@@BATTERYSAVER-END@@*/
+
+/*@@GESTURES@@*/
+/* Phone gestures (v3.72.0): two-finger tap = undo,
+   three-finger tap = redo, on the focused editor.
+   The pure half: config rules plus a touch-sequence
+   state machine the harness drives with synthetic
+   events; the glue further down feeds it real
+   touches and routes the fired action.
+
+   The audit behind the design: the web layer had
+   NO touch listeners at all before this build (only
+   pointerdown for the chat sheet grip, tree rows and
+   resize handles), and CodeMirror claims single-
+   finger touch for its own scrolling and selection
+   but never multi-finger taps - so a document-level
+   detector that only ever READS touches, and only
+   consumes the one event that completes a
+   recognised tap, fights nothing.
+
+   Semantics, pinned by the harness:
+   - A sequence opens at the first touchstart while
+     no touches are tracked and closes when the
+     last tracked touch lifts. Eligibility is
+     decided once, at open, from the context the
+     glue samples then: gestures enabled, a touch
+     device, an editor focused (main or split), no
+     text selection active in it, and no overlay
+     panel open. An ineligible sequence is dead -
+     it can never fire, but it still tracks its
+     touches so their lifts are not mistaken for a
+     new sequence.
+   - Every finger must land on the SAME editor the
+     sequence opened on, within GS_WINDOW_MS of the
+     first landing, move no more than GS_MOVE_PX,
+     and the whole tap must complete within
+     GS_MAX_HOLD_MS. A scroll or pinch shape (any
+     finger past the move budget) never fires.
+   - The late-finger rule: a finger landing after
+     the window while a sequence is still open
+     POISONS it - neither action fires. A sloppy
+     three-finger tap must not fire the two-finger
+     action (undo when the user meant redo is the
+     worst outcome). A finger landing after the
+     sequence has closed starts a new sequence.
+   - The machine reports consume=true only on the
+     touchend that completes a firing tap; the
+     glue preventDefaults exactly that event, so
+     single-finger taps and scrolls pass through
+     untouched. */
+const GS_WINDOW_MS = 250;
+const GS_MOVE_PX = 24;
+const GS_MAX_HOLD_MS = 500;
+const GS_ACTIONS = ["undo", "redo", "save", "tree",
+  "chat", "palette"];
+const GS_ACTION_LABELS = { undo: "Undo",
+  redo: "Redo", save: "Save file",
+  tree: "Toggle file tree", chat: "Toggle chat",
+  palette: "Command palette" };
+const GS_SEEN_KEY = "ghostide-gestures-seen";
+function gsCleanAction(v, fallback) {
+  return GS_ACTIONS.indexOf(v) >= 0 ? v : fallback;
+}
+function gsConfig(raw) {
+  const r = raw || {};
+  return { enabled: r.gestures !== false,
+    two: gsCleanAction(r.gestureTwo, "undo"),
+    three: gsCleanAction(r.gestureThree, "redo") };
+}
+function gsActionFor(cfg, fingers) {
+  if (!cfg) return null;
+  if (fingers === 2) return cfg.two;
+  if (fingers === 3) return cfg.three;
+  return null;
+}
+function gsActionLabel(action) {
+  return GS_ACTION_LABELS[action] || String(action);
+}
+function gsFirstFireText(cfg, action) {
+  return gsActionLabel(action) + " (gesture) - " +
+    "two-finger tap: " + gsActionLabel(cfg.two) +
+    ", three-finger tap: " +
+    gsActionLabel(cfg.three) +
+    ". Settings -> PHONE -> Gestures can change " +
+    "or turn these off.";
+}
+function gsCreateDetector() {
+  let seq = null;
+  function openSeq(ev, ctx) {
+    const c = ctx || {};
+    seq = { view: c.focused || null,
+      dead: !(c.enabled && c.touchCapable &&
+        (c.focused === "main" ||
+         c.focused === "split") &&
+        !c.selectionActive && !c.overlayOpen),
+      firstAt: ev.t, maxFingers: 0, count: 0,
+      touches: {} };
+    if (ev.target !== seq.view) seq.dead = true;
+  }
+  function handle(ev, ctx) {
+    const out = { fire: null, consume: false };
+    if (!ev || !ev.type) return out;
+    if (ev.type === "start") {
+      if (!seq) openSeq(ev, ctx);
+      else {
+        if (ev.target !== seq.view) seq.dead = true;
+        if (ev.t - seq.firstAt > GS_WINDOW_MS)
+          seq.dead = true;
+      }
+      if (seq.touches[ev.id]) seq.dead = true;
+      seq.touches[ev.id] = { x: ev.x, y: ev.y };
+      seq.count++;
+      if (seq.count > seq.maxFingers)
+        seq.maxFingers = seq.count;
+      if (seq.count > 3) seq.dead = true;
+      return out;
+    }
+    if (!seq) return out;
+    if (ev.type === "move") {
+      const tc = seq.touches[ev.id];
+      if (!tc) { seq.dead = true; return out; }
+      const dx = ev.x - tc.x, dy = ev.y - tc.y;
+      if (dx * dx + dy * dy >
+          GS_MOVE_PX * GS_MOVE_PX)
+        seq.dead = true;
+      return out;
+    }
+    if (ev.type === "cancel") {
+      seq.dead = true;
+      if (seq.touches[ev.id]) {
+        delete seq.touches[ev.id]; seq.count--;
+      }
+      if (seq.count <= 0) seq = null;
+      return out;
+    }
+    if (ev.type === "end") {
+      if (!seq.touches[ev.id]) {
+        if (seq.count <= 0) seq = null;
+        return out;
+      }
+      delete seq.touches[ev.id];
+      seq.count--;
+      if (seq.count > 0) return out;
+      const done = seq; seq = null;
+      if (done.dead) return out;
+      if (ev.t - done.firstAt > GS_MAX_HOLD_MS)
+        return out;
+      if (done.maxFingers !== 2 &&
+          done.maxFingers !== 3) return out;
+      out.fire = { fingers: done.maxFingers,
+        view: done.view };
+      out.consume = true;
+      return out;
+    }
+    return out;
+  }
+  return { handle };
+}
+try { window.__ghostGestures = { GS_WINDOW_MS,
+  GS_MOVE_PX, GS_MAX_HOLD_MS, GS_ACTIONS,
+  GS_ACTION_LABELS, GS_SEEN_KEY, gsCleanAction,
+  gsConfig, gsActionFor, gsActionLabel,
+  gsFirstFireText, gsCreateDetector }; }
+catch (e) {}
+/*@@GESTURES-END@@*/
 
 /* ---------------- Roadmap G7: breakpoints ---------------- */
 const breakpoints = new Map();
@@ -21854,6 +22021,171 @@ $("setBattSaverAuto").onchange = (e) => {
 };
 bsSyncUi();
 bsMaybeAutoArm(false);
+
+/* v3.72.0 gestures glue: feeds real touch events
+   into the @@GESTURES@@ detector and routes what
+   fires. The listeners only READ touches - the
+   move listener is passive, and preventDefault is
+   called only on the single touchend the detector
+   marks consume (the one completing a recognised
+   tap), so ordinary taps, scrolls and pinches pass
+   through untouched. Context (focus, selection,
+   overlay state) is sampled when a sequence opens,
+   which is the moment the pure machine reads it. */
+const gsDetector = gsCreateDetector();
+let gsChipTimer = null;
+function gsTouchCapable() {
+  try {
+    if (typeof navigator !== "undefined" &&
+        navigator.maxTouchPoints > 0) return true;
+    if (typeof window !== "undefined" &&
+        "ontouchstart" in window) return true;
+    return !!(window.matchMedia && window.matchMedia(
+      "(pointer: coarse)").matches);
+  } catch (e) { return false; }
+}
+function gsFocusedViewName() {
+  if (view && view.hasFocus) return "main";
+  if (splitView && splitView.hasFocus) return "split";
+  return null;
+}
+function gsViewByName(name) {
+  return name === "split" ? splitView : view;
+}
+function gsSampleCtx() {
+  const focused = gsFocusedViewName();
+  const v = focused ? gsViewByName(focused) : null;
+  let selectionActive = false;
+  if (v && v.state && v.state.selection) {
+    for (const r of v.state.selection.ranges)
+      if (!r.empty) { selectionActive = true; break; }
+  }
+  let overlayOpen = false;
+  for (const id of OVERLAY_PANEL_IDS) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains("hidden")) {
+      overlayOpen = true; break;
+    }
+  }
+  return { enabled: gsConfig(settings).enabled,
+    touchCapable: gsTouchCapable(), focused,
+    selectionActive, overlayOpen };
+}
+function gsTargetName(t) {
+  if (!t || !t.closest) return "other";
+  const ed = t.closest(".cm-editor");
+  if (!ed) return "other";
+  if (view && ed === view.dom) return "main";
+  if (splitView && ed === splitView.dom) return "split";
+  return "other";
+}
+function gsShowChip(text) {
+  const chip = $("gestureChip");
+  if (!chip) return;
+  chip.textContent = text;
+  chip.classList.remove("hidden");
+  if (gsChipTimer) clearTimeout(gsChipTimer);
+  gsChipTimer = setTimeout(() => {
+    chip.classList.add("hidden");
+  }, 2600);
+}
+function gsRunAction(action, viewName) {
+  const v = gsViewByName(viewName);
+  let label = gsActionLabel(action);
+  if (action === "undo") {
+    if (v && undoDepth(v.state) > 0) undo(v);
+    else label = "Nothing to undo";
+  } else if (action === "redo") {
+    if (v && redoDepth(v.state) > 0) redo(v);
+    else label = "Nothing to redo";
+  } else if (action === "save") {
+    saveFile();
+  } else if (action === "tree") {
+    KBD_ACTIONS.filesToggle();
+  } else if (action === "chat") {
+    KBD_ACTIONS.chatToggle();
+  } else if (action === "palette") {
+    openQuick("command");
+  }
+  let first = false;
+  try {
+    if (!localStorage.getItem(GS_SEEN_KEY)) {
+      localStorage.setItem(GS_SEEN_KEY, "1");
+      first = true;
+    }
+  } catch (e) {}
+  gsShowChip(first
+    ? gsFirstFireText(gsConfig(settings), action)
+    : label);
+}
+function gsFeed(type, e) {
+  const list = e.changedTouches || [];
+  for (let i = 0; i < list.length; i++) {
+    const tc = list[i];
+    const out = gsDetector.handle({
+      type, id: tc.identifier, x: tc.clientX,
+      y: tc.clientY, t: e.timeStamp,
+      target: gsTargetName(tc.target),
+    }, type === "start" ? gsSampleCtx() : null);
+    if (out.consume) e.preventDefault();
+    if (out.fire) {
+      const action = gsActionFor(gsConfig(settings),
+        out.fire.fingers);
+      if (action) gsRunAction(action, out.fire.view);
+    }
+  }
+}
+document.addEventListener("touchstart",
+  (e) => gsFeed("start", e), { passive: false });
+document.addEventListener("touchmove",
+  (e) => gsFeed("move", e), { passive: true });
+document.addEventListener("touchend",
+  (e) => gsFeed("end", e), { passive: false });
+document.addEventListener("touchcancel",
+  (e) => gsFeed("cancel", e), { passive: false });
+/* Settings -> PHONE -> Gestures: on a device with
+   no touch the whole section hides (the detector
+   can never fire there either); the copy in the
+   panel says why. */
+(function gsWireSettings() {
+  const sec = $("gestureSettings");
+  if (sec && !gsTouchCapable())
+    sec.classList.add("hidden");
+  const cfg = gsConfig(settings);
+  const on = $("setGestures");
+  if (on) {
+    on.checked = cfg.enabled;
+    on.onchange = (e) => {
+      settings.gestures = e.target.checked;
+      saveSettings();
+    };
+  }
+  const fill = (sel, val) => {
+    if (!sel) return;
+    while (sel.firstChild)
+      sel.removeChild(sel.firstChild);
+    for (const a of GS_ACTIONS) {
+      const o = document.createElement("option");
+      o.value = a;
+      o.textContent = gsActionLabel(a);
+      sel.appendChild(o);
+    }
+    sel.value = val;
+  };
+  fill($("setGestureTwo"), cfg.two);
+  fill($("setGestureThree"), cfg.three);
+  const two = $("setGestureTwo");
+  if (two) two.onchange = (e) => {
+    settings.gestureTwo = e.target.value;
+    saveSettings();
+  };
+  const three = $("setGestureThree");
+  if (three) three.onchange = (e) => {
+    settings.gestureThree = e.target.value;
+    saveSettings();
+  };
+})();
+/*@@GESTURES-GLUE-END@@*/
 
 
 /* ---------------- Input history (v1.78) ------------ */

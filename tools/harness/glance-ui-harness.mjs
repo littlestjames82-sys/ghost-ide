@@ -1,4 +1,4 @@
-// v3.71.0 Workspace health glance.
+// v3.72.0 Workspace health glance.
 //
 // Static pins over the web sources plus a live drive
 // of the extracted @@GLANCE@@ pure block.
@@ -297,14 +297,14 @@ ck("GL census unchanged: 220 desktop / 169 Java, " +
   (ideServer.match(/path\.equals\("\/api/g) || [])
     .length === 169 &&
   !glue.includes("/api/glance"));
-ck("GL version train is 3.71.0 / 270",
-  serverPy.includes('APP_VERSION = "3.71.0"') &&
+ck("GL version train is 3.72.0 / 271",
+  serverPy.includes('APP_VERSION = "3.72.0"') &&
   ideServer.includes(
-    'static final String VERSION = "3.71.0"') &&
+    'static final String VERSION = "3.72.0"') &&
   manifestXml.includes(
-    'android:versionName="3.71.0"') &&
+    'android:versionName="3.72.0"') &&
   manifestXml.includes(
-    'android:versionCode="270"'));
+    'android:versionCode="271"'));
 
 console.log("GLANCE (v3.71): " + passed +
   " passed, " + failed + " failed");

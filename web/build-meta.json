@@ -713,7 +713,7 @@
       "format": "esm"
     },
     "web/src/main.js": {
-      "bytes": 1518247,
+      "bytes": 1529279,
       "imports": [
         {
           "path": "node_modules/@codemirror/view/dist/index.js",
@@ -873,7 +873,7 @@
       "entryPoint": "web/src/main.js",
       "inputs": {
         "node_modules/@codemirror/commands/dist/index.js": {
-          "bytesInOutput": 48343
+          "bytesInOutput": 48771
         },
         "node_modules/@codemirror/search/dist/index.js": {
           "bytesInOutput": 39132
@@ -885,7 +885,7 @@
           "bytesInOutput": 656
         },
         "node_modules/@lezer/python/dist/index.js": {
-          "bytesInOutput": 43897
+          "bytesInOutput": 43907
         },
         "node_modules/@codemirror/lang-python/dist/index.js": {
           "bytesInOutput": 11667
@@ -903,10 +903,10 @@
           "bytesInOutput": 287
         },
         "web/src/main.js": {
-          "bytesInOutput": 1269624
+          "bytesInOutput": 1277903
         }
       },
-      "bytes": 1448159
+      "bytes": 1456876
     },
     "web/chunks/markdown-CDNVGQ22.js": {
       "imports": [
