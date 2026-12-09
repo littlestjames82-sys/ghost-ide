@@ -203,7 +203,7 @@ class TimeMachineServerCase(unittest.TestCase):
     def test_file_log_follows_rename(self):
         port = self.start_server()
         st, health = call(port, "GET", "/api/health")
-        self.assertEqual(health["version"], "3.68.0")
+        self.assertEqual(health["version"], "3.69.0")
         st, d = call(port, "GET", "/api/git/log?path=b.txt")
         self.assertEqual(st, 200, d)
         commits = d["commits"]

@@ -283,8 +283,8 @@ ck("DUCK html: toggle + bar + controls exist, and the " +
 ck("DUCK train: manifest at 3.67.0 / 266, permissions " +
    "still exactly 8 (no new permission for voice - " +
    "RECORD_AUDIO was already there)",
-   manifestXml.includes('android:versionName="3.68.0"') &&
-   manifestXml.includes('android:versionCode="267"') &&
+   manifestXml.includes('android:versionName="3.69.0"') &&
+   manifestXml.includes('android:versionCode="268"') &&
    (manifestXml.match(/<uses-permission /g) || [])
      .length === 8);
 ck("DUCK census: the raw-HTML census in main.js is " +

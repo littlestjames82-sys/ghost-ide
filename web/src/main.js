@@ -7267,6 +7267,350 @@ try { window.__ghostExport = { chatToMarkdown, chatToText,
   chatToHtml, chatStats, chatStatsText }; } catch (e) {}
 /*@@EXPORT-END@@*/
 
+/*@@SESSIONEXPORT@@*/
+/* Session HTML export (v3.69.0): one chat session (or
+   one agent run record) rendered as ONE self-contained
+   HTML page - inline CSS, no script, no external
+   resource of any kind, so the file reads anywhere
+   forever and nothing in it can execute. The audit
+   behind the shape: a session's saved record is its
+   history entries ({role: user|assistant|divider,
+   content, duck?, images?}) in the web layer's local
+   store; entries carry NO timestamps, so the export
+   shows the export date (and, when run records are
+   included, their recorded span) rather than inventing
+   times. Agent runs are NOT part of a chat's history -
+   they are separate workspace run records
+   ({task, mode, outcome, summary, steps[{step, type,
+   target}], approvals, filesChanged, startedAt,
+   endedAt}) with no session id on them, so this
+   generator takes them as an optional, clearly
+   separate section; the glue never claims a run
+   belongs to a chat it cannot prove it belongs to.
+   Rendering mirrors the subset the app's own chat
+   renderer (renderRich) understands: ``` fences
+   become code blocks, everything else is plain text.
+   Safety is structural, and the harness pins it:
+   every piece of session text passes sxEscape before
+   it reaches the document, and sxRedact first masks
+   credential-shaped strings using the G26 detector's
+   secret rules (REVIEW_RULES, the same rules and
+   skip patterns the ship check uses) - the export is
+   a file people share, so a token pasted into a chat
+   must not ride along in clear text. System prompts
+   are never part of a session record and are not
+   exported; the header note says so. */
+const SX_ARG_CAP = 200;
+const SX_SUMMARY_CAP = 500;
+function sxEscape(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+/* The human KIND for a G26 secret rule, from its own
+   message - the same mapping the ship check uses, so
+   a mask reads the same way everywhere in the app. */
+function sxSecretKind(rule) {
+  const m = (rule && rule.msg) || "";
+  if (/AWS/.test(m)) return "AWS access key ID";
+  if (/GitHub/.test(m)) return "GitHub token";
+  if (/sk-/.test(m))
+    return "API secret key (sk- style)";
+  if (/private key/i.test(m)) return "Private key";
+  return "Hardcoded credential";
+}
+function sxSecretRules() {
+  const rules = (typeof REVIEW_RULES !== "undefined"
+      ? REVIEW_RULES : [])
+    .filter((r) => r.kind === "secret");
+  return rules.map((r) => {
+    let flags = r.re.flags || "";
+    if (!flags.includes("g")) flags += "g";
+    return { re: new RegExp(r.re.source, flags),
+             skip: r.skip || null,
+             kind: sxSecretKind(r) };
+  });
+}
+/* Mask credential-shaped strings, line by line, with
+   the detector's skip patterns honoured per line (a
+   line the detector would skip keeps its text). A
+   private-key block masks whole: once a BEGIN line
+   lands, every line through the END line is masked,
+   so a key body cannot survive its header. */
+function sxRedact(text, rules) {
+  rules = rules || sxSecretRules();
+  const lines = String(text == null ? "" : text)
+    .split("\n");
+  const out = [];
+  let inKey = false;
+  for (const line of lines) {
+    if (inKey) {
+      out.push("[masked: Private key]");
+      if (/END [A-Z ]*PRIVATE KEY/.test(line))
+        inKey = false;
+      continue;
+    }
+    const isBegin =
+      /BEGIN [A-Z ]*PRIVATE KEY/.test(line) &&
+      !/END [A-Z ]*PRIVATE KEY/.test(line);
+    let masked = line;
+    for (const rule of rules) {
+      if (rule.skip && rule.skip.test(line)) continue;
+      masked = masked.replace(rule.re,
+        "[masked: " + rule.kind + "]");
+    }
+    out.push(masked);
+    if (isBegin) inKey = true;
+  }
+  return out.join("\n");
+}
+/* Redact, then cap at cap chars with the truncation
+   marker; the export's header note states the caps. */
+function sxSummarize(text, cap) {
+  const clean = sxRedact(text);
+  if (clean.length <= cap)
+    return { text: clean, truncated: false };
+  return { text: clean.slice(0, cap) + "…",
+           truncated: true };
+}
+/* One message body: the renderRich subset - fenced
+   code becomes a labelled <pre>, the rest is escaped
+   plain text in paragraphs. Redaction runs first, so
+   a secret inside a code fence is masked too. */
+function sxRenderBody(text) {
+  const clean = sxRedact(text);
+  const parts = clean.split("```");
+  let out = "";
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) {
+      const nl = part.indexOf("\n");
+      const lang = (nl >= 0 ? part.slice(0, nl) : "")
+        .trim();
+      const code = (nl >= 0 ? part.slice(nl + 1) : "")
+        .replace(/\n$/, "");
+      out += "<div class=\"codeblock\">" +
+        (lang ? "<div class=\"codelang\">" +
+          sxEscape(lang) + "</div>" : "") +
+        "<pre><code>" + sxEscape(code) +
+        "</code></pre></div>";
+    } else if (part.trim()) {
+      out += "<p>" + sxEscape(part)
+        .replace(/\n/g, "<br>") + "</p>";
+    }
+  });
+  return out || "<p></p>";
+}
+/* Attachments ride only as validated data URLs: the
+   strict shape (image mime + base64 alphabet) can
+   carry no quote or markup, so it is safe to place
+   in the src attribute; anything else becomes a
+   labelled placeholder, never an external reference. */
+const SX_IMG_RE =
+  /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i;
+function sxImagesHtml(entry) {
+  const imgs = (entry && entry.images) || [];
+  if (!imgs.length) return "";
+  let out = "<div class=\"atts\">";
+  for (const im of imgs) {
+    const d = im && typeof im.data === "string"
+      ? im.data : "";
+    if (SX_IMG_RE.test(d))
+      out += "<img class=\"att\" alt=\"Attached " +
+        "image\" src=\"" + d + "\">";
+    else
+      out += "<div class=\"att-missing\">[image " +
+        "attachment - not embedded]</div>";
+  }
+  return out + "</div>";
+}
+function sxEntryHtml(m) {
+  if (!m) return "";
+  if (m.role === "divider")
+    return "<div class=\"divider\">" +
+      sxEscape(sxRedact(m.content || "")) + "</div>";
+  if (m.role !== "user" && m.role !== "assistant")
+    return "";
+  const isUser = m.role === "user";
+  let label = isUser ? "You" : "Ghost";
+  if (m.duck === "note") label += " · 🦆 summary";
+  else if (m.duck) label += " 🦆";
+  return "<section class=\"msg " +
+    (isUser ? "user" : "assistant") + "\"><h3>" +
+    sxEscape(label) + "</h3>" +
+    sxRenderBody(m.content || "") +
+    sxImagesHtml(m) + "</section>";
+}
+function sxRunHtml(run) {
+  run = run || {};
+  const task = sxSummarize(
+    run.task || "(untitled run)", SX_SUMMARY_CAP);
+  const meta = [];
+  if (run.mode)
+    meta.push(run.mode === "plan" ? "plan" : "act");
+  if (run.outcome)
+    meta.push("outcome: " + run.outcome);
+  if (run.startedAt) meta.push(run.startedAt);
+  if (run.endedAt) meta.push("to " + run.endedAt);
+  let out = "<section class=\"run\"><h3>🤖 Agent " +
+    "run: " + sxEscape(task.text) + "</h3>";
+  if (meta.length)
+    out += "<p class=\"meta\">" +
+      sxEscape(meta.join(" · ")) + "</p>";
+  if (run.summary) {
+    const s = sxSummarize(run.summary,
+      SX_SUMMARY_CAP);
+    out += "<p>" + sxEscape(s.text)
+      .replace(/\n/g, "<br>") + "</p>";
+  }
+  const steps = Array.isArray(run.steps)
+    ? run.steps : [];
+  if (steps.length) {
+    out += "<ol class=\"steps\">";
+    for (const st of steps) {
+      const t = sxSummarize(
+        (st && st.target) || "", SX_ARG_CAP);
+      out += "<li><span class=\"steptype\">" +
+        sxEscape(String((st && st.type) || "step")) +
+        "</span> <code>" + sxEscape(t.text) +
+        "</code></li>";
+    }
+    out += "</ol>";
+  }
+  const apprs = Array.isArray(run.approvals)
+    ? run.approvals : [];
+  if (apprs.length) {
+    out += "<ul class=\"approvals\">";
+    for (const a of apprs) {
+      const t = sxSummarize(
+        (a && a.target) || "", SX_ARG_CAP);
+      out += "<li>" +
+        sxEscape(String((a && a.kind) || "approval")) +
+        " <code>" + sxEscape(t.text) + "</code> - " +
+        sxEscape(String((a && a.verdict) || "")) +
+        "</li>";
+    }
+    out += "</ul>";
+  }
+  const files = Array.isArray(run.filesChanged)
+    ? run.filesChanged : [];
+  if (files.length) {
+    out += "<ul class=\"fileschanged\">";
+    for (const f of files) {
+      const p = sxSummarize(
+        (f && f.path) || "", SX_ARG_CAP);
+      out += "<li><code>" + sxEscape(p.text) +
+        "</code> (" +
+        sxEscape(String((f && f.kind) || "changed")) +
+        ")</li>";
+    }
+    out += "</ul>";
+  }
+  return out + "</section>";
+}
+const SX_CSS =
+  "body{font-family:system-ui,-apple-system," +
+  "\"Segoe UI\",sans-serif;background:#ffffff;" +
+  "color:#1c1e24;max-width:780px;margin:24px auto;" +
+  "padding:0 16px;line-height:1.5}" +
+  "h1{font-size:1.4em;margin:0 0 4px}" +
+  ".meta{color:#5a5f6e;font-size:.9em}" +
+  ".note{color:#5a5f6e;font-size:.9em;" +
+  "border:1px solid #d8dae2;border-radius:8px;" +
+  "padding:8px 12px;background:#f6f6f9}" +
+  ".msg{margin:18px 0}" +
+  ".msg h3{margin:0 0 4px;font-size:1em}" +
+  ".msg.user h3{color:#2050a0}" +
+  ".msg.assistant h3{color:#5a3d99}" +
+  ".msg p{margin:4px 0;white-space:pre-wrap}" +
+  ".divider{text-align:center;color:#5a5f6e;" +
+  "border-top:1px solid #d8dae2;" +
+  "border-bottom:1px solid #d8dae2;" +
+  "padding:6px 8px;margin:20px 0;font-size:.9em}" +
+  ".codeblock{margin:8px 0}" +
+  ".codelang{font-size:.8em;color:#5a5f6e;" +
+  "text-transform:uppercase;letter-spacing:.04em}" +
+  "pre{background:#f0f0f4;border:1px solid #d8dae2;" +
+  "border-radius:8px;padding:10px 12px;" +
+  "overflow-x:auto;margin:4px 0}" +
+  "code{font-family:ui-monospace,Menlo,Consolas," +
+  "monospace;font-size:.92em}" +
+  ".atts{margin:8px 0}" +
+  "img.att{max-width:100%;border-radius:8px;" +
+  "border:1px solid #d8dae2}" +
+  ".att-missing{color:#5a5f6e;font-style:italic}" +
+  ".run{border:1px solid #d8dae2;border-radius:8px;" +
+  "padding:10px 14px;margin:18px 0}" +
+  ".run h3{margin:0 0 4px;font-size:1.05em}" +
+  ".steptype{font-weight:600}" +
+  "@media print{body{margin:0;max-width:none}" +
+  ".run,.codeblock{break-inside:avoid}}";
+/* session: {title, appVersion, exportedAt,
+   entries, runs} -> the whole document. Pure: the
+   caller supplies the version and the export stamp,
+   so the harness drives it with fixtures. */
+function sxSessionToHtml(session) {
+  session = session || {};
+  const title = session.title || "Chat session";
+  const entries = Array.isArray(session.entries)
+    ? session.entries : [];
+  const runs = Array.isArray(session.runs)
+    ? session.runs : [];
+  const stamps = [];
+  for (const r of runs) {
+    if (r && r.startedAt) stamps.push(r.startedAt);
+    if (r && r.endedAt) stamps.push(r.endedAt);
+  }
+  stamps.sort();
+  let head = "<h1>" + sxEscape(title) + "</h1>" +
+    "<p class=\"meta\">Exported from GhostIDE" +
+    (session.appVersion
+      ? " " + sxEscape(session.appVersion) : "") +
+    (session.exportedAt
+      ? " on " + sxEscape(session.exportedAt) : "") +
+    "</p>";
+  if (stamps.length)
+    head += "<p class=\"meta\">Agent runs span " +
+      sxEscape(stamps[0]) + " to " +
+      sxEscape(stamps[stamps.length - 1]) + "</p>";
+  head += "<p class=\"note\">This is a static " +
+    "snapshot of the session as recorded - not a " +
+    "live session. Tool arguments and step targets " +
+    "are truncated at " + SX_ARG_CAP + " characters" +
+    ", summaries at " + SX_SUMMARY_CAP +
+    ", and credential-shaped strings are masked " +
+    "wherever they appear. System prompts are not " +
+    "included.</p>";
+  let body = "";
+  for (const m of entries) body += sxEntryHtml(m);
+  if (runs.length) {
+    body += "<h2>Agent runs</h2>";
+    for (const r of runs) body += sxRunHtml(r);
+  }
+  return "<!doctype html>\n<html lang=\"en\">" +
+    "<head><meta charset=\"utf-8\">" +
+    "<meta name=\"viewport\" content=\"width=" +
+    "device-width, initial-scale=1\">" +
+    "<title>" + sxEscape(title) + "</title>" +
+    "<style>" + SX_CSS + "</style></head><body>" +
+    head + body + "</body></html>\n";
+}
+/* A filesystem-safe name from the session title and
+   a caller-supplied YYYY-MM-DD stamp. */
+function sxFilename(title, dateStr) {
+  let base = String(title || "")
+    .replace(/[\\/:*?"<>| -]/g, "-")
+    .replace(/\s+/g, " ").trim().slice(0, 60).trim();
+  if (!base) base = "chat-session";
+  return base + " - " + dateStr + ".html";
+}
+try { window.__ghostSessionExport = {
+  SX_ARG_CAP, SX_SUMMARY_CAP, sxEscape, sxRedact,
+  sxSummarize, sxRenderBody, sxImagesHtml,
+  sxEntryHtml, sxRunHtml, sxSessionToHtml,
+  sxFilename }; } catch (e) {}
+/*@@SESSIONEXPORT-END@@*/
+
 /*@@SLASH@@*/
 /* Slash commands (v1.64): a leading /word in the chat
    box runs a command instead of going to the model.
@@ -18982,6 +19326,7 @@ const I18N = {
   toolHistory: { en: "Local history", es: "Historial local" },
   toolTreeCkpts: { en: "🌳 Tree checkpoints", es: "🌳 Puntos de control del árbol" },
   toolTimeline: { en: "🕰 Activity timeline", es: "🕰 Línea de tiempo de actividad" },
+  toolSessionExport: { en: "🌐 Export session as HTML", es: "🌐 Exportar sesión como HTML" },
   toolRepoMap: { en: "Repo map", es: "Mapa del repositorio" },
   toolTests: { en: "Test runner", es: "Ejecutar pruebas" },
   toolDebug: { en: "Debug this file", es: "Depurar este archivo" },
@@ -20192,10 +20537,184 @@ function updateChatStats() {
   const el = $("chatStats");
   if (el) el.textContent = chatStatsText(history);
 }
+/* ---------------- Session HTML export (v3.69.0) ---
+   The @@SESSIONEXPORT@@ block renders; this glue
+   gathers a session's recorded entries (the live
+   history for the active chat, the stored entries
+   for the others), the app version, and - for the
+   separate agent-run exports - the workspace's run
+   records, then delivers the page two ways that
+   exist in this app: a browser download (the blob
+   anchor every other export here uses) and a save
+   into the project through the normal file path.
+   There is no web-layer share-sheet bridge for
+   arbitrary files, so no third delivery is claimed.
+   Sessions live in the local store, so the panel
+   works on SSH workspaces too; the run list simply
+   shows whatever the run store answers (the phone
+   keeps no run records, and then the section is
+   absent, like the timeline's source line says). */
+let sxVersionCache = "";
+async function sxAppVersion() {
+  if (sxVersionCache) return sxVersionCache;
+  try {
+    const r = await fetch("changelog.json");
+    const d = await r.json();
+    if (d.entries && d.entries.length)
+      sxVersionCache = d.entries[0].version;
+  } catch (e) {}
+  return sxVersionCache;
+}
+function sxStoredEntries(sid) {
+  try {
+    const items = JSON.parse(localStorage.getItem(
+      sessionHistoryKey(historyScope, sid)) || "[]");
+    return Array.isArray(items) ? items : [];
+  } catch (e) { return []; }
+}
+function sxBuildHtml(title, entries, runs) {
+  return sxSessionToHtml({
+    title: title || "Chat session",
+    appVersion: sxVersionCache,
+    exportedAt: new Date().toISOString(),
+    entries: entries || [], runs: runs || [] });
+}
+function sxToday() {
+  return new Date().toISOString().slice(0, 10);
+}
+function sxDownload(name, htmlText) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([htmlText],
+    { type: "text/html" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function sxSaveToProject(name, htmlText, btn) {
+  const d = await postJson("/api/file",
+    { path: name, content: htmlText });
+  if (d.error) { alert(d.error); return; }
+  await loadFiles();
+  if (btn) {
+    btn.textContent = "✓ Saved";
+    setTimeout(() => {
+      btn.textContent = "Save to project";
+    }, 1500);
+  }
+}
+async function openSessionExport() {
+  await sxAppVersion();
+  saveHistory();
+  $("todoTitle").textContent =
+    "🌐 Export session as HTML";
+  const box = $("todoResults");
+  while (box.firstChild) box.removeChild(box.firstChild);
+  const intro = document.createElement("div");
+  intro.className = "dim";
+  intro.textContent = "One self-contained page per " +
+    "session: no script, no external resources, " +
+    "readable anywhere. Credential-shaped strings " +
+    "are masked in the export, and system prompts " +
+    "are not included.";
+  box.appendChild(intro);
+  for (const s of chatSessions) {
+    const entries = s.id === activeSession
+      ? history.slice() : sxStoredEntries(s.id);
+    const row = document.createElement("div");
+    row.className = "row";
+    const label = document.createElement("span");
+    label.textContent = s.name + " · " +
+      entries.length + " entries" +
+      (s.id === activeSession ? " · current" : "");
+    row.appendChild(label);
+    const dl = document.createElement("button");
+    dl.type = "button";
+    dl.textContent = "Download";
+    dl.onclick = () => sxDownload(
+      sxFilename(s.name, sxToday()),
+      sxBuildHtml(s.name, entries, []));
+    row.appendChild(dl);
+    const sv = document.createElement("button");
+    sv.type = "button";
+    sv.textContent = "Save to project";
+    sv.onclick = () => sxSaveToProject(
+      sxFilename(s.name, sxToday()),
+      sxBuildHtml(s.name, entries, []), sv);
+    row.appendChild(sv);
+    box.appendChild(row);
+  }
+  let runs = [];
+  try {
+    const r = await fetch("/api/agent-runs");
+    const d = await r.json();
+    if (d && Array.isArray(d.runs)) runs = d.runs;
+  } catch (e) { /* no run store on this platform */ }
+  if (runs.length) {
+    const head = document.createElement("h4");
+    head.textContent = "Agent runs in this project";
+    box.appendChild(head);
+    const note = document.createElement("div");
+    note.className = "dim";
+    note.textContent = "Run records are kept per " +
+      "project, not per chat, so each run exports " +
+      "as its own page.";
+    box.appendChild(note);
+    for (const run of runs) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const label = document.createElement("span");
+      label.textContent =
+        (run.task || "(untitled run)") + " · " +
+        (run.outcome || "") +
+        (run.startedAt ? " · " + run.startedAt : "");
+      row.appendChild(label);
+      const dl = document.createElement("button");
+      dl.type = "button";
+      dl.textContent = "Download";
+      dl.onclick = () => sxDownload(
+        sxFilename("Agent run - " +
+          (run.task || "run"), sxToday()),
+        sxBuildHtml("Agent run - " +
+          (run.task || "run"), [], [run]));
+      row.appendChild(dl);
+      const sv = document.createElement("button");
+      sv.type = "button";
+      sv.textContent = "Save to project";
+      sv.onclick = () => sxSaveToProject(
+        sxFilename("Agent run - " +
+          (run.task || "run"), sxToday()),
+        sxBuildHtml("Agent run - " +
+          (run.task || "run"), [], [run]), sv);
+      row.appendChild(sv);
+      box.appendChild(row);
+    }
+  }
+  $("todoPanel").classList.remove("hidden");
+}
+
 async function exportChatAs(format) {
   hideTools();
   if (!history.length) {
     alert("No chat to export yet.");
+    return;
+  }
+  if (format === "html") {
+    /* v3.69.0: the Web page format is the
+       @@SESSIONEXPORT@@ page now - the old
+       chatToHtml dropped dividers, duck marks and
+       images and masked nothing. Delivery is the
+       same save-into-the-workspace flow. */
+    await sxAppVersion();
+    const cur = chatSessions.find(
+      (s) => s.id === activeSession);
+    const title = cur ? cur.name : "Chat";
+    const name = sxFilename(title, sxToday());
+    const d = await postJson("/api/file",
+      { path: name,
+        content: sxBuildHtml(title, history, []) });
+    if (d.error) { alert(d.error); return; }
+    await loadFiles();
+    alert("Chat saved to " + name + " in the workspace.");
     return;
   }
   const stamp = new Date().toISOString().slice(0, 19)
@@ -23102,6 +23621,7 @@ const COMMANDS = [
   { title: "Streaks & digest", run: () => $("toolStreaks").click() },
   { title: "Tree checkpoints", run: () => $("toolTreeCkpts").click() },
   { title: "Activity timeline", run: () => $("toolTimeline").click() },
+  { title: "Export session as HTML", run: () => $("toolSessionExport").click() },
   { title: "Switch project", run: () => openQuick("project") },
   { title: "Dev utilities", run: () => $("toolUtils").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
@@ -23654,6 +24174,10 @@ $("toolTreeCkpts").onclick = () => {
 $("toolTimeline").onclick = () => {
   hideTools();
   openTimeline();
+};
+$("toolSessionExport").onclick = () => {
+  hideTools();
+  openSessionExport();
 };
 
 async function loadHistorySnapshotIntoEditor(path, ts) {

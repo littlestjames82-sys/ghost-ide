@@ -1,14 +1,1 @@
-{
- "android": {
-  "version": "3.68.0",
-  "versionCode": 267
- },
- "desktop": {
-  "manifest": "https://downloads.ghostdeveloperstudio.com/latest.json",
-  "version": "3.68.0"
- },
- "latest": "3.68.0",
- "notes": "3.68.0: Battery-saver generation profile. One Settings toggle, Battery saver generation: while it is on, chat replies and agent steps are capped at 512 tokens (your length settings can ask for up to 2,048) and editor autocomplete is paused - the two generation levers that actually exist on both the phone and the desktop. The cap is applied where each request is built, so it takes effect from the next reply and never changes a reply already streaming; the chat header shows a leaf chip while the saver is on. A second, optional setting turns the saver on automatically when the phone's battery is at 20% or lower and not charging (read through the same battery signal the phone's own device warnings use); it only ever turns the saver on - turning the toggle off by hand wins, and it will not re-arm until the battery recovers. Inference threads and context size are not part of the profile: on the phone they are fixed inside the on-device engine with no setting reaching them, and on the desktop the thread count is a launch flag already set to a modest 4. No new routes, no new permissions.",
- "url": "https://github.com/littlestjames82-sys/ghost-ide/releases",
- "version": "3.68.0"
-}
+{"android":{"version":"3.69.0","versionCode":268},"desktop":{"manifest":"https://downloads.ghostdeveloperstudio.com/latest.json","version":"3.69.0"},"latest":"3.69.0","notes":"3.69.0: Export chat/agent session as a self-contained HTML page. A new pure generator renders a session - messages, code blocks with language labels, model-switch and duck dividers, duck badges, image attachments - as ONE static HTML file with inline CSS, no script and no external resource, so it reads anywhere and nothing in it can execute. Every piece of session text is escaped before insertion, and credential-shaped strings are masked first using the same G26 secret rules (and skip patterns) the ship check uses, with private-key blocks masked whole. Attachments ride only as strictly validated data URLs; anything else becomes a labelled placeholder, never an external reference. Agent run records - which are kept per project, not per chat - export as their own pages from the same panel, with step targets truncated at 200 characters and the caps stated in the page header; system prompts are not included and the header says so. Delivery is the two flows the app already has: a browser download and a save into the project; the chat export's Web page format rides the same generator. No new routes, no new permissions.","url":"https://github.com/littlestjames82-sys/ghost-ide/releases","version":"3.69.0"}
