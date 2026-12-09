@@ -130,12 +130,12 @@ ck("PS web: recency mutates only at the switch choke " +
    src.includes("const psT = psTouch(wsRecents, " +
      "psLoadMeta(), label,") &&
    src.includes("psSaveMeta(psT.meta);"));
-ck("PS train: version sources at 3.66.0 / 265",
-   manifestXml.includes('android:versionName="3.66.0"') &&
-   manifestXml.includes('android:versionCode="265"') &&
-   serverPy.includes('APP_VERSION = "3.66.0"') &&
+ck("PS train: version sources at 3.67.0 / 266",
+   manifestXml.includes('android:versionName="3.67.0"') &&
+   manifestXml.includes('android:versionCode="266"') &&
+   serverPy.includes('APP_VERSION = "3.67.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.66.0";'));
+     'static final String VERSION = "3.67.0";'));
 
 /* ---------- (f) binding collision, against KEYMAP ---------- */
 const ev = (key, o) => K.kbdEventFacts(Object.assign(

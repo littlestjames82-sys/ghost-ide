@@ -1,9 +1,9 @@
 {
- "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.66.0.apk",
- "notes": "3.66.0: Smart project switcher. The quick panel gains a project mode (Ctrl+P, also in the workspace menu and the command palette): fuzzy search over the workspaces the app can actually open - the current one, the recent list, and anything you pin. Matching is tiered (exact name, then prefix, substring, subsequence) and the order is pins first, then match, then recent use, then name - the panel footer says exactly that. Pins and last-opened times live in a small companion map next to the recents list the launcher shortcuts and widget already read, so a pinned project survives the recents cap and rows can show when you last opened each project. Opening or cancelling the switcher changes nothing; recency still moves only on a real switch. A project whose folder could not be opened is marked missing (struck through, with a Remove action) instead of being silently dropped - the mark is recorded when an open attempt fails, because the app cannot stat an arbitrary folder, and it clears on the next successful open. Rows get arrow-key navigation and full-size touch targets. No new routes, no new permissions.",
+ "apkUrl": "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.67.0.apk",
+ "notes": "3.67.0: Ambient AI commit messages. With changes staged and the commit box empty and untouched, a draft message is generated locally from the staged diff and shown as ghost text (placeholder, never the box's value): Tab or Use draft accepts it, typing replaces it, Esc dismisses it for that staged set. Styled on the project's own recent commit subjects; body only on large diffs; a stated size ceiling declines with the reason. The manual AI button triggers the same flow. No new routes, no new permissions.",
  "publishedAt": "2026-12-09T00:00:00Z",
- "sha256": "4924d44085df6c3d8a93b9e1a48924c5b844cb88e31bd073d29354bc4f758ffe",
- "sizeBytes": 23105499,
- "version": "3.66.0",
- "versionCode": 265
+ "sha256": "fda8862ffc4bc6c3aca7e87c6b3305259e4165d4f3fcace7556600169ff71bf6",
+ "sizeBytes": 23109597,
+ "version": "3.67.0",
+ "versionCode": 266
 }

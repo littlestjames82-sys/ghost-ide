@@ -85,11 +85,11 @@ ck("SHIPCHECK web: panel, button, i18n, palette",
    src.includes('{ title: "Ship check"') &&
    glue.includes('$("todoTitle").textContent = "Ship check"'));
 ck("SHIPCHECK train: versions on 3.64.0 / 259, permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.66.0"') &&
+   serverPy.includes('APP_VERSION = "3.67.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.66.0";') &&
-   manifestXml.includes('android:versionName="3.66.0"') &&
-   manifestXml.includes('android:versionCode="265"') &&
+     'static final String VERSION = "3.67.0";') &&
+   manifestXml.includes('android:versionName="3.67.0"') &&
+   manifestXml.includes('android:versionCode="266"') &&
    count(manifestXml, "uses-permission") === 8);
 
 /* ---------- live drives ---------- */

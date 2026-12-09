@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.66.0"
+APP_VERSION = "3.67.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -11947,6 +11947,17 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"tags": tags})
             if parsed.path == "/api/git/diff-all":
                 # Whole-change diff for the AI commit message tool.
+                # v3.67.0: ?staged=1 serves ONLY the staged
+                # (index) diff - the ambient commit-message
+                # draft describes what will actually be
+                # committed, never unstaged work.
+                qs_da = urllib.parse.parse_qs(parsed.query)
+                if (qs_da.get("staged") or [""])[0] == "1":
+                    rc, out, err, _ = git_out(
+                        ["diff", "--cached", "--no-color"])
+                    if rc != 0:
+                        return self.send_json({"repo": False})
+                    return self.send_json({"diff": out[:60000]})
                 rc, out, err, _ = git_out(["diff", "HEAD", "--no-color"])
                 if rc != 0:
                     rc, out, err, _ = git_out(

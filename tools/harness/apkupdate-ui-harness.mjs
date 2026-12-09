@@ -188,7 +188,7 @@ ck("M5 url: loopback override honoured, junk " +
    overrideUrl === "http://127.0.0.1:9999/fixture.json" &&
    junkUrl === api.APK_UPDATE_MANIFEST_URL);
 
-const CUR = 261;
+const CUR = 262;
 const manifest = (code, extra) => JSON.stringify(
   Object.assign({ version: "3.62.0", versionCode: code,
     apkUrl: "https://downloads.ghostdeveloperstudio.com/ghostide/ghostide-v3.62.0.apk",
@@ -197,9 +197,9 @@ const manifest = (code, extra) => JSON.stringify(
 ck("M5 evaluate: a higher code is a notice with " +
    "the manifest's version and URL",
    (() => { const n = apkUpdateEvaluate(
-     JSON.parse(manifest(264)), CUR);
+     JSON.parse(manifest(265)), CUR);
      return !!n && n.version === "3.62.0" &&
-       n.versionCode === 264 &&
+       n.versionCode === 265 &&
        n.apkUrl.endsWith("ghostide-v3.62.0.apk"); })());
 ck("M5 evaluate: equal and lower codes are silent",
    apkUpdateEvaluate(JSON.parse(manifest(241)), CUR) === null &&
@@ -210,7 +210,7 @@ ck("M5 evaluate: malformed manifests are silent",
    apkUpdateEvaluate(JSON.parse(manifest("226")), CUR) === null &&
    apkUpdateEvaluate(JSON.parse(manifest(222,
      { apkUrl: "http://example.com/x.apk" })), CUR) === null &&
-   apkUpdateEvaluate(JSON.parse(manifest(264)), 0) === null);
+   apkUpdateEvaluate(JSON.parse(manifest(265)), 0) === null);
 
 let fetches = 0;
 const fx = (resp) => async () => { fetches++; return resp; };
@@ -218,10 +218,10 @@ const T0 = 1763424000000;
 store.clear();
 let r = await apkUpdateRun({ manual: false, now: T0,
   currentCode: CUR, currentVersion: "3.31.0",
-  fetchText: fx({ status: 200, text: manifest(264) }) });
+  fetchText: fx({ status: 200, text: manifest(265) }) });
 ck("M5 run: higher fixture notifies and stamps " +
    "the check time",
-   !!r.notice && r.notice.versionCode === 264 &&
+   !!r.notice && r.notice.versionCode === 265 &&
    fetches === 1 && apkUpdateState().lastCheck === T0);
 r = await apkUpdateRun({ manual: false, now: T0 + 3600000,
   currentCode: CUR, currentVersion: "3.31.0",
@@ -256,19 +256,19 @@ r = await apkUpdateRun({ manual: true, now: T0 + 14400000,
 ck("M5 run: a thrown fetch is an error, no notice",
    !!r.error && !r.notice);
 const st = apkUpdateState();
-st.snoozedCode = 264;
+st.snoozedCode = 265;
 saveApkUpdateState(st);
 r = await apkUpdateRun({ manual: true, now: T0 + 18000000,
   currentCode: CUR, currentVersion: "3.31.0",
-  fetchText: fx({ status: 200, text: manifest(264) }) });
+  fetchText: fx({ status: 200, text: manifest(265) }) });
 const snoozedSilent = !r.notice && !r.error;
 r = await apkUpdateRun({ manual: true, now: T0 + 21600000,
   currentCode: CUR, currentVersion: "3.31.0",
-  fetchText: fx({ status: 200, text: manifest(265) }) });
+  fetchText: fx({ status: 200, text: manifest(266) }) });
 ck("M5 run: the snoozed version stays silent, " +
    "the next one notifies",
    snoozedSilent && !!r.notice &&
-   r.notice.versionCode === 265);
+   r.notice.versionCode === 266);
 ck("M5 message: a notice reads as an update with " +
    "its version",
    apkUpdateManualMessage(r, "3.31.0") ===
@@ -279,7 +279,7 @@ const fullBridge = { updateDownloadStart() {},
   updateDownloadStatus() {}, updateDownloadCancel() {},
   updateInstall() {} };
 const noticeFull = apkUpdateEvaluate(
-  JSON.parse(manifest(264)), CUR);
+  JSON.parse(manifest(265)), CUR);
 ck("v3.29 evaluate: the notice carries the " +
    "manifest's verification facts",
    !!noticeFull &&
@@ -316,9 +316,9 @@ ck("v3.29 case (c): no update bridge (or no " +
    apkUpdateInAppAvailable(noticeFull,
      { openExternal() {} }) === false &&
    apkUpdateInAppAvailable(apkUpdateEvaluate(
-     JSON.parse(manifest(262, { sha256: "xyz" })), CUR),
+     JSON.parse(manifest(263, { sha256: "xyz" })), CUR),
      fullBridge) === false &&
-   apkUpdateEvaluate(JSON.parse(manifest(262,
+   apkUpdateEvaluate(JSON.parse(manifest(263,
      { sha256: "xyz" })), CUR).sha256 === "");
 
 console.log("APKUPDATE (M5): " + passed +

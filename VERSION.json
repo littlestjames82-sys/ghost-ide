@@ -1,1 +1,14 @@
-{"android": {"version": "3.66.0", "versionCode": 265}, "desktop": {"manifest": "https://downloads.ghostdeveloperstudio.com/latest.json", "version": "3.66.0"}, "latest": "3.66.0", "notes": "3.66.0: Smart project switcher. The quick panel gains a project mode (Ctrl+P, also in the workspace menu and the command palette): fuzzy search over the workspaces the app can actually open - the current one, the recent list, and anything you pin. Matching is tiered (exact name, then prefix, substring, subsequence) and the order is pins first, then match, then recent use, then name - the panel footer says exactly that. Pins and last-opened times live in a small companion map next to the recents list the launcher shortcuts and widget already read, so a pinned project survives the recents cap and rows can show when you last opened each project. Opening or cancelling the switcher changes nothing; recency still moves only on a real switch. A project whose folder could not be opened is marked missing (struck through, with a Remove action) instead of being silently dropped - the mark is recorded when an open attempt fails, because the app cannot stat an arbitrary folder, and it clears on the next successful open. Rows get arrow-key navigation and full-size touch targets. No new routes, no new permissions.", "url": "https://github.com/littlestjames82-sys/ghost-ide/releases", "version": "3.66.0"}
+{
+ "android": {
+  "version": "3.67.0",
+  "versionCode": 266
+ },
+ "desktop": {
+  "manifest": "https://downloads.ghostdeveloperstudio.com/latest.json",
+  "version": "3.67.0"
+ },
+ "latest": "3.67.0",
+ "notes": "3.67.0: Ambient AI commit messages. When changes are staged and the commit message box is empty and untouched, Ghost drafts a commit message from the staged diff and shows it as ghost text - the box's placeholder, never its value - so it cannot be committed by accident. Tab or the Use draft button accepts it as your own editable text; typing replaces it; Esc dismisses it for that staged set (a different set may draft again). The draft is styled on your project's own recent commit subjects (Conventional Commits prefixes if that is what the history uses, plain lines if plain), asks for a body only on large diffs, and is generated locally by the loaded model in one plain completion - no agent run, no staging, no committing is ever done for you. The staged diff comes from a new ?staged=1 form of the existing diff endpoint on both servers; over a stated size ceiling the draft declines with the reason in a one-line hint. The old manual AI button now triggers the same ghost flow instead of filling the box.",
+ "url": "https://github.com/littlestjames82-sys/ghost-ide/releases",
+ "version": "3.67.0"
+}
