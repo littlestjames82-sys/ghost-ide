@@ -280,11 +280,11 @@ ck("DUCK html: toggle + bar + controls exist, and the " +
    html.includes('id="duckStatus"') &&
    html.split('id="duckToggle"')[1].split("</label>")[0]
      .includes("never writes code or touches files"));
-ck("DUCK train: manifest at 3.65.0 / 264, permissions " +
+ck("DUCK train: manifest at 3.66.0 / 265, permissions " +
    "still exactly 8 (no new permission for voice - " +
    "RECORD_AUDIO was already there)",
-   manifestXml.includes('android:versionName="3.65.0"') &&
-   manifestXml.includes('android:versionCode="264"') &&
+   manifestXml.includes('android:versionName="3.66.0"') &&
+   manifestXml.includes('android:versionCode="265"') &&
    (manifestXml.match(/<uses-permission /g) || [])
      .length === 8);
 ck("DUCK census: the raw-HTML census in main.js is " +

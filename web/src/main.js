@@ -1107,6 +1107,10 @@ const KEYMAP = [
   { id: "focusCycle", action: "focusCycle", keys: "F6",
     what: "Move focus: editor \u2192 chat \u2192 terminal (the way out of the editor - Tab itself always indents)",
     allowEditable: true, match: { key: "F6" } },
+  { id: "projectSwitch", action: "projectSwitch",
+    keys: "Ctrl/\u2318 + P",
+    what: "Switch project (fuzzy quick switcher: match, then recent use; pins first)",
+    match: { key: "p", mod: true } },
   /* Owned by the CodeMirror keymaps in
      baseExtensions / splitExtensions. */
   { id: "saveFile", keys: "Ctrl/\u2318 + S",
@@ -13595,6 +13599,14 @@ $("wsBtn").onclick = async () => {
     };
     m.appendChild(note);
   }
+  /* v3.66.0: the smart project switcher (Ctrl+P). */
+  const swBtn = document.createElement("button");
+  swBtn.textContent = "Switch project… (Ctrl+P)";
+  swBtn.onclick = () => {
+    m.classList.add("hidden");
+    openQuick("project");
+  };
+  m.appendChild(swBtn);
   for (const p of wsRecents) {
     if (p === cur) continue;
     const b = document.createElement("button");
@@ -13644,10 +13656,17 @@ function finishWorkspaceSwitch(label) {
   rootsState = [];
   rootsLoaded = false;
   collapsedRoots.clear();
-  wsRecents = [label,
-    ...wsRecents.filter((x) => x !== label)].slice(0, 6);
+  /* v3.66.0: the recency write routes through psTouch
+     (the @@PROJSWITCH@@ pure block) - the same unshift
+     + cap this always did, plus the meta touch the
+     project switcher reads (opened stamp, missing
+     mark cleared). */
+  const psT = psTouch(wsRecents, psLoadMeta(), label,
+    Date.now());
+  wsRecents = psT.recents;
   localStorage.setItem("ghostide-recent-workspaces",
     JSON.stringify(wsRecents));
+  psSaveMeta(psT.meta);
   pushLauncherState();
   if (splitFile) closeSplit();
   tabOrder.length = 0;
@@ -13923,6 +13942,330 @@ window.__ghostShortcuts = {
   getRecents: () => wsRecents.slice(),
 };
 /*@@LAUNCHER-END@@*/
+
+/*@@PROJSWITCH@@*/
+/* v3.66.0 Smart project switcher - the pure half.
+
+   Audit (evidence): the canonical recents store is
+   wsRecents - an array of workspace labels (a folder
+   path, "on-device", or an ssh:// label), most recent
+   first, capped at 6, persisted in localStorage
+   "ghostide-recent-workspaces" and written ONLY by
+   finishWorkspaceSwitch (and pruned by the launcher
+   stale-shortcut path). The workspace menu, the
+   home-screen shortcuts and the widget all read that
+   one list (the shell gets it via pushLauncherState).
+   Entries hold nothing but the label: no name, no
+   timestamp, no pin. So pins and last-opened times
+   live in a companion map, localStorage
+   "ghostide-workspace-meta" ({label: {opened, pinned,
+   missing}}), written at the same single choke point
+   (finishWorkspaceSwitch, via psTouch below) and by
+   the switcher's own pin / remove / failed-open
+   actions - never by merely opening the switcher.
+
+   The palette this rides on (the quick panel) matched
+   with plain substring includes and had no scorer and
+   no arrow-key navigation; the switcher is a new mode
+   of that same panel (it is already in the a11y focus
+   keeper and the phone overlay-stacking list), with a
+   real scorer here and arrow navigation scoped to
+   this mode. There is no endpoint that lists folders
+   the app has never opened, on either platform, so
+   the switcher's universe is exactly what the app can
+   actually open: the current workspace, the recents,
+   and anything pinned (pins survive the recents cap
+   of 6 through the meta map).
+
+   Scoring (pinned by the harness): match quality is
+   tiered - exact name 5, name prefix 4, name substring
+   3, name subsequence 2, path subsequence 1, no match
+   excluded. Ordering is pins first, then tier, then
+   recency (recents order; pinned dropouts by their
+   recorded open time), then name - deterministic, and
+   the panel footer says so in one line (PS_FOOTER).
+   An empty query matches everything at tier 0.
+
+   "Missing" is a recorded fact, not a guess: the web
+   layer has no way to stat an arbitrary folder, so a
+   project is marked missing when an open attempt
+   fails (the server said it is not a folder), and the
+   mark clears on the next successful open. Rows are
+   never auto-pruned; removal is the user's tap. */
+const PS_FOOTER =
+  "Sorted by match, then recent use; pins first.";
+const PS_META_KEY = "ghostide-workspace-meta";
+function psBaseName(p) {
+  if (!p) return "";
+  const parts = String(p).split("/")
+    .filter((x) => x.length);
+  return parts.length ? parts[parts.length - 1]
+    : String(p);
+}
+function psIsSubsequence(q, s) {
+  let i = 0;
+  for (let j = 0; j < s.length && i < q.length; j++)
+    if (s.charAt(j) === q.charAt(i)) i++;
+  return i >= q.length;
+}
+function psMatchTier(query, name, label) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return 0;
+  const n = String(name || "").toLowerCase();
+  if (n === q) return 5;
+  if (n.indexOf(q) === 0) return 4;
+  if (n.indexOf(q) >= 0) return 3;
+  if (psIsSubsequence(q, n)) return 2;
+  if (psIsSubsequence(q,
+        String(label || "").toLowerCase())) return 1;
+  return -1;
+}
+function psCandidates(recents, meta, currentLabel) {
+  const out = [];
+  const seen = new Set();
+  const push = (label) => {
+    if (!label || seen.has(label)) return;
+    seen.add(label);
+    const m = (meta && meta[label]) || {};
+    out.push({
+      label, name: psBaseName(label),
+      opened: typeof m.opened === "number"
+        ? m.opened : null,
+      pinned: !!m.pinned, missing: !!m.missing,
+      current: label === currentLabel,
+      recentIdx: (recents || []).indexOf(label),
+    });
+  };
+  (recents || []).forEach(push);
+  if (meta)
+    for (const k of Object.keys(meta))
+      if (meta[k] && meta[k].pinned) push(k);
+  if (currentLabel) push(currentLabel);
+  return out;
+}
+function psRank(cands, query) {
+  const q = String(query || "").trim();
+  /* Recency keys: recents order first; candidates
+     that fell off the recents list (pins) rank after
+     them by recorded open time, newest first. */
+  const dropouts = (cands || [])
+    .filter((c) => c.recentIdx < 0)
+    .sort((a, b) => (b.opened || 0) - (a.opened || 0) ||
+      (a.name.toLowerCase() < b.name.toLowerCase()
+        ? -1 : 1));
+  const dropKey = new Map(
+    dropouts.map((c, i) => [c.label, 1000 + i]));
+  const recencyKey = (c) => c.recentIdx >= 0
+    ? c.recentIdx : dropKey.get(c.label);
+  const rows = [];
+  for (const c of cands || []) {
+    const tier = psMatchTier(q, c.name, c.label);
+    if (tier < 0) continue;
+    rows.push({ c, tier });
+  }
+  rows.sort((a, b) => {
+    if (a.c.pinned !== b.c.pinned)
+      return a.c.pinned ? -1 : 1;
+    if (a.tier !== b.tier) return b.tier - a.tier;
+    const ra = recencyKey(a.c), rb = recencyKey(b.c);
+    if (ra !== rb) return ra - rb;
+    const na = a.c.name.toLowerCase(),
+          nb = b.c.name.toLowerCase();
+    if (na !== nb) return na < nb ? -1 : 1;
+    return a.c.label < b.c.label ? -1
+      : a.c.label > b.c.label ? 1 : 0;
+  });
+  return rows.map((r) =>
+    Object.assign({}, r.c, { tier: r.tier }));
+}
+function psRelTime(opened, now) {
+  if (typeof opened !== "number" || !opened) return "";
+  const s = Math.max(0,
+    Math.floor((now - opened) / 1000));
+  if (s < 60) return "just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m ago";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h ago";
+  return Math.floor(h / 24) + "d ago";
+}
+/* The one switch-time store update: recents unshift
+   (the behaviour finishWorkspaceSwitch always had)
+   plus the meta touch (opened stamp, missing mark
+   cleared). Pure: stores in, stores out. */
+function psTouch(recents, meta, label, now) {
+  const r = [label,
+    ...(recents || []).filter((x) => x !== label)]
+    .slice(0, 6);
+  const m = Object.assign({}, meta);
+  const e = Object.assign({}, m[label]);
+  e.opened = now;
+  e.missing = false;
+  m[label] = e;
+  return { recents: r, meta: m };
+}
+function psSetPinned(meta, label, pinned) {
+  const m = Object.assign({}, meta);
+  const e = Object.assign({}, m[label]);
+  e.pinned = !!pinned;
+  m[label] = e;
+  return m;
+}
+function psMarkMissing(meta, label) {
+  const m = Object.assign({}, meta);
+  const e = Object.assign({}, m[label]);
+  e.missing = true;
+  m[label] = e;
+  return m;
+}
+function psRemove(recents, meta, label) {
+  const m = Object.assign({}, meta);
+  delete m[label];
+  return {
+    recents: (recents || []).filter((x) => x !== label),
+    meta: m };
+}
+try { window.__ghostProjSwitch = { PS_FOOTER, PS_META_KEY,
+  psBaseName, psIsSubsequence, psMatchTier, psCandidates,
+  psRank, psRelTime, psTouch, psSetPinned, psMarkMissing,
+  psRemove }; } catch (e) {}
+/*@@PROJSWITCH-END@@*/
+
+/* v3.66.0 glue: the meta store IO and the switcher
+   mode of the quick panel. Opening or cancelling the
+   switcher writes NOTHING - the stores change only on
+   a real switch (psTouch, inside finishWorkspaceSwitch),
+   a pin tap, a remove tap, or a failed open. */
+let psCands = [];
+let psRows = [];
+let psSel = 0;
+let psLastQuery = null;
+let psCurrentLabel = null;
+function psLoadMeta() {
+  try {
+    return JSON.parse(
+      localStorage.getItem(PS_META_KEY) || "{}") || {};
+  } catch (e) { return {}; }
+}
+function psSaveMeta(meta) {
+  try {
+    localStorage.setItem(PS_META_KEY,
+      JSON.stringify(meta));
+  } catch (e) { /* storage off */ }
+}
+async function psOpenSwitcher() {
+  psCurrentLabel = await refreshWsLabel();
+  psCands = psCandidates(wsRecents, psLoadMeta(),
+    psCurrentLabel);
+  psLastQuery = null;
+  psSel = 0;
+}
+function psRenderProjects(q) {
+  const list = $("quickList");
+  if (q !== psLastQuery) { psSel = 0; psLastQuery = q; }
+  psRows = psRank(psCands, q);
+  if (psSel >= psRows.length)
+    psSel = Math.max(0, psRows.length - 1);
+  const foot = $("quickFooter");
+  foot.textContent = PS_FOOTER;
+  foot.classList.remove("hidden");
+  if (!psRows.length) {
+    const d = document.createElement("div");
+    d.className = "dim";
+    d.textContent = "No projects match.";
+    list.appendChild(d);
+    return;
+  }
+  psRows.forEach((c, i) => {
+    const row = document.createElement("div");
+    row.className = "findRow psRow" +
+      (i === psSel ? " psSel" : "") +
+      (c.missing ? " psMissing" : "");
+    const top = document.createElement("div");
+    top.className = "psTop";
+    const nm = document.createElement("span");
+    nm.className = "psName";
+    nm.textContent = (c.pinned ? "📌 " : "") + c.name +
+      (c.current ? "  ● current" : "");
+    top.appendChild(nm);
+    const pin = document.createElement("button");
+    pin.className = "psBtn";
+    pin.textContent = c.pinned ? "Unpin" : "Pin";
+    pin.setAttribute("aria-label",
+      (c.pinned ? "Unpin " : "Pin ") + c.name);
+    pin.onclick = (ev) => {
+      ev.stopPropagation();
+      psTogglePin(c.label);
+    };
+    top.appendChild(pin);
+    if (c.missing) {
+      const rm = document.createElement("button");
+      rm.className = "psBtn";
+      rm.textContent = "Remove";
+      rm.setAttribute("aria-label",
+        "Remove " + c.name + " from the list");
+      rm.onclick = (ev) => {
+        ev.stopPropagation();
+        psRemoveProject(c.label);
+      };
+      top.appendChild(rm);
+    }
+    row.appendChild(top);
+    const sub = document.createElement("div");
+    sub.className = "psSub";
+    const rel = psRelTime(c.opened, Date.now());
+    sub.textContent = c.label +
+      (c.missing ? "  ·  folder missing"
+        : rel ? "  ·  " + rel : "");
+    row.appendChild(sub);
+    row.onclick = () => { psSel = i; psConfirm(c); };
+    list.appendChild(row);
+  });
+}
+function psMoveSel(d) {
+  if (!psRows.length) return;
+  psSel = Math.max(0,
+    Math.min(psRows.length - 1, psSel + d));
+  renderQuick($("quickInput").value);
+}
+function psTogglePin(label) {
+  const meta = psLoadMeta();
+  const now = !(meta[label] && meta[label].pinned);
+  psSaveMeta(psSetPinned(meta, label, now));
+  psCands = psCandidates(wsRecents, psLoadMeta(),
+    psCurrentLabel);
+  renderQuick($("quickInput").value);
+}
+function psRemoveProject(label) {
+  const t = psRemove(wsRecents, psLoadMeta(), label);
+  wsRecents = t.recents;
+  try {
+    localStorage.setItem("ghostide-recent-workspaces",
+      JSON.stringify(wsRecents));
+  } catch (e) { /* storage off */ }
+  psSaveMeta(t.meta);
+  pushLauncherState();
+  psCands = psCandidates(wsRecents, psLoadMeta(),
+    psCurrentLabel);
+  renderQuick($("quickInput").value);
+}
+async function psConfirm(c) {
+  if (c.current) { closeQuick(); return; }
+  closeQuick();
+  /* The switch itself is the existing flow - the same
+     switchWorkspace the workspace menu calls. Quiet,
+     so a stale entry fails soft (the v3.37 shortcut
+     precedent) and is marked missing instead of
+     alerting over the switcher. */
+  const ok = await switchWorkspace(c.label, true);
+  if (ok === false) {
+    psSaveMeta(psMarkMissing(psLoadMeta(), c.label));
+    addMsg("SYSTEM", "📂 " + c.name +
+      " could not be opened - the folder may have " +
+      "been moved or deleted. It is marked missing " +
+      "in the project switcher (Ctrl+P).");
+  }
+}
 
 /*@@ASTSEARCH@@*/
 /* v3.53.0 Structural (AST) search. The ast-grep
@@ -15132,6 +15475,19 @@ async function openQuick(mode) {
     $("quickInput").focus();
     return;
   }
+  if (quickMode === "project") {
+    /* v3.66.0: the smart project switcher. Opening it
+       only READS the stores (psOpenSwitcher) - a
+       cancel changes no ordering, no timestamps. */
+    $("quickInput").placeholder =
+      "Switch project… (↑↓ choose, Enter opens, Esc closes)";
+    $("quickInput").value = "";
+    await psOpenSwitcher();
+    renderQuick("");
+    $("quickPanel").classList.remove("hidden");
+    $("quickInput").focus();
+    return;
+  }
   $("quickInput").placeholder =
     "Open file by name… (Enter opens, Esc closes)";
   if (quickMode === "mention")
@@ -15153,7 +15509,10 @@ async function openQuick(mode) {
   $("quickPanel").classList.remove("hidden");
   $("quickInput").focus();
 }
-function closeQuick() { $("quickPanel").classList.add("hidden"); }
+function closeQuick() {
+  $("quickPanel").classList.add("hidden");
+  $("quickFooter").classList.add("hidden");
+}
 function noteRecentFile(p) {
   try {
     let arr = JSON.parse(
@@ -15167,6 +15526,10 @@ function renderQuick(q) {
   const list = $("quickList");
   list.innerHTML = "";
   const needle = q.toLowerCase();
+  /* v3.66.0: the scoring footer belongs to project
+     mode only; every other mode keeps it hidden. */
+  if (quickMode !== "project")
+    $("quickFooter").classList.add("hidden");
   if (quickMode === "command") {
     const matches = COMMANDS.concat(pluginCommands)
       .filter((c) =>
@@ -15224,6 +15587,10 @@ function renderQuick(q) {
       list.innerHTML = '<div class="dim">No files match.</div>';
     return;
   }
+  if (quickMode === "project") {
+    psRenderProjects(q);
+    return;
+  }
   let recents = [];
   try {
     recents = JSON.parse(
@@ -15255,6 +15622,22 @@ $("quickInput").addEventListener("input",
   (e) => renderQuick(e.target.value));
 $("quickInput").addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeQuick();
+  if (quickMode === "project") {
+    /* v3.66.0: arrow navigation is the switcher's;
+       other modes keep the Enter-first-row behaviour
+       they always had. */
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      psMoveSel(e.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if (e.key === "Enter") {
+      const c = psRows[psSel];
+      if (c) psConfirm(c);
+      return;
+    }
+    return;
+  }
   if (e.key === "Enter") {
     const first = $("quickList").querySelector(".findRow");
     if (first) first.click();
@@ -22162,6 +22545,7 @@ const COMMANDS = [
   { title: "Streaks & digest", run: () => $("toolStreaks").click() },
   { title: "Tree checkpoints", run: () => $("toolTreeCkpts").click() },
   { title: "Activity timeline", run: () => $("toolTimeline").click() },
+  { title: "Switch project", run: () => openQuick("project") },
   { title: "Dev utilities", run: () => $("toolUtils").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
   { title: "Context lab", run: () => $("toolContext").click() },
@@ -30600,6 +30984,11 @@ const KBD_ACTIONS = {
     }
     stashTab();
     activateTab(p);
+  },
+  projectSwitch() {
+    if (!$("quickPanel").classList.contains("hidden") &&
+        quickMode === "project") closeQuick();
+    else openQuick("project");
   },
   focusCycle() {
     if (view.hasFocus) { $("chatText").focus(); return; }

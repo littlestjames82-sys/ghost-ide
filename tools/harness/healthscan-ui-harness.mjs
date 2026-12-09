@@ -94,11 +94,11 @@ ck("HEALTH census: 220 desktop / 169 Java route occurrences (v3.59: +3 preview c
    (ideServer.match(/path\.equals\("\/api/g) || [])
      .length === 169);
 ck("HEALTH train: versions on 3.64.0 / 259, permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.65.0"') &&
+   serverPy.includes('APP_VERSION = "3.66.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.65.0";') &&
-   manifestXml.includes('android:versionName="3.65.0"') &&
-   manifestXml.includes('android:versionCode="264"') &&
+     'static final String VERSION = "3.66.0";') &&
+   manifestXml.includes('android:versionName="3.66.0"') &&
+   manifestXml.includes('android:versionCode="265"') &&
    count(manifestXml, "<uses-permission") === 8);
 
 /* ---------- live drive of the @@HEALTHSCAN@@ block ---------- */
