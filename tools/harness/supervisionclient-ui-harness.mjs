@@ -119,9 +119,9 @@ ck("M10 census: seven new desktop routes move the " +
    "unmoved at 138 (206 / 142 since v3.32; 205 / 139 "
    + "at v3.31)",
    (server.match(/parsed\.path ==/g) || []).length
-     === 219 &&
+     === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 168 &&
+     .length === 169 &&
    server.includes('"/api/supervision/status"') &&
    server.includes('"/api/supervision/enable"') &&
    server.includes('"/api/supervision/code"') &&

@@ -369,12 +369,12 @@ ck("PV copy: the last-change line names files and "
        && l.includes("stylesheets swapped")));
 
 /* ---------- servers: routes + posture ---------- */
-ck("PV server: census 219 desktop / 168 Java route "
+ck("PV server: census 220 desktop / 169 Java route "
    + "occurrences after the 3 new control routes",
    (serverPy.match(/parsed\.path ==/g) || []).length
-     === 219 &&
+     === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 168);
+     .length === 169);
 ck("PV server: control routes on both servers, "
    + "host-only on both",
    serverPy.includes('"/api/preview/status"') &&

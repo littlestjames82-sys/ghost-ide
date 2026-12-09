@@ -12,7 +12,7 @@
 // roots grouped; opening / editing / renaming /
 // deleting extra-root files works through the EXISTING
 // file routes carrying a root field (zero new route
-// paths - the census stays 219 desktop / 168 Java),
+// paths - the census stays 220 desktop / 169 Java),
 // each root confined by the servers' single safe-path
 // choke point (safe_path_in / safeIn). Find-in-project
 // (text) searches across all roots, grouped by root.
@@ -153,7 +153,7 @@ ck("MR py: roots ride the workspace route - add/remove " +
    "are loopback-only and refused under SSH",
    serverPy.includes('"rootsAction" in data') &&
    serverPy.includes("managed on the host") &&
-   count(serverPy, 'parsed.path ==') === 219);
+   count(serverPy, 'parsed.path ==') === 220);
 ck("MR py: search scans all roots only on request and " +
    "tags matches with their root",
    serverPy.includes('data.get("roots") == "all"') &&
@@ -179,7 +179,7 @@ ck("MR java: roots ride the workspace route ahead of " +
    ideServer.includes('rd.containsKey("rootsAction")') &&
    ideServer.indexOf('rd.containsKey("rootsAction")') <
      ideServer.indexOf("The workspace is fixed") &&
-   count(ideServer, 'path.equals("/api') === 168);
+   count(ideServer, 'path.equals("/api') === 169);
 ck("MR java: search scans all roots on request; the " +
    "workspace answer carries the root set",
    ideServer.includes('"all".equals(Json.str(d, "roots", ""))') &&

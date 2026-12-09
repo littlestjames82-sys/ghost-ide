@@ -501,9 +501,9 @@ ck("DEMO server: census unchanged at 219 desktop / "
    + "168 Java route occurrences (no new routes - "
    + "exports ride the existing binary file route)",
    (serverPy.match(/parsed\.path ==/g) || []).length
-     === 219 &&
+     === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 168);
+     .length === 169);
 
 /* ---------- the shell ---------- */
 ck("DEMO shell: the bridge offers start / pull / "

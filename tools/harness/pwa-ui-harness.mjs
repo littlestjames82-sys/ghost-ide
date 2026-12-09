@@ -444,11 +444,11 @@ ck("PWA glue: writes ride the normal save path "
    src.includes("After generating") &&
    src.includes("pwaRenderIcon(src, size, bg"));
 ck("PWA servers: zero new routes - census stays "
-   + "219 desktop / 168 Java",
+   + "220 desktop / 169 Java",
    (serverPy.match(/parsed\.path ==/g) || []).length
-     === 219 &&
+     === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 168);
+     .length === 169);
 
 console.log("PWA: " + passed + " passed, "
   + failed + " failed");

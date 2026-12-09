@@ -89,16 +89,16 @@ ck("HEALTH web: panel, button, i18n, palette, thresholds kept locally",
 ck("HEALTH servers: no /api/healthscan route exists on either server (the feature is client-side by design)",
    !serverPy.includes("/api/healthscan") &&
    !ideServer.includes("/api/healthscan"));
-ck("HEALTH census: 219 desktop / 168 Java route occurrences (v3.59: +3 preview control routes)",
-   (serverPy.match(/parsed\.path ==/g) || []).length === 219 &&
+ck("HEALTH census: 220 desktop / 169 Java route occurrences (v3.59: +3 preview control routes)",
+   (serverPy.match(/parsed\.path ==/g) || []).length === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 168);
+     .length === 169);
 ck("HEALTH train: versions on 3.64.0 / 259, permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.64.0"') &&
+   serverPy.includes('APP_VERSION = "3.65.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.64.0";') &&
-   manifestXml.includes('android:versionName="3.64.0"') &&
-   manifestXml.includes('android:versionCode="263"') &&
+     'static final String VERSION = "3.65.0";') &&
+   manifestXml.includes('android:versionName="3.65.0"') &&
+   manifestXml.includes('android:versionCode="264"') &&
    count(manifestXml, "<uses-permission") === 8);
 
 /* ---------- live drive of the @@HEALTHSCAN@@ block ---------- */

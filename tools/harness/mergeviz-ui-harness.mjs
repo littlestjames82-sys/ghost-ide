@@ -247,9 +247,10 @@ ck("MV server: phone flags binary conflicts in " +
    ideServer.includes('sb.append(",\\"binary\\":true")') &&
    ideServer.includes("working.indexOf('\\0')"));
 ck("MV server: the resolver adds no routes to " +
-   "either server (census unchanged)",
-   count(serverPy, 'if parsed.path == "/api/') === 218 &&
-   count(ideServer, 'path.equals("/api') === 168);
+   "either server (the count moved only with " +
+   "v3.65's read-only history/all route)",
+   count(serverPy, 'if parsed.path == "/api/') === 219 &&
+   count(ideServer, 'path.equals("/api') === 169);
 
 console.log("MERGEVIZ: " + passed + " passed, " +
   failed + " failed");

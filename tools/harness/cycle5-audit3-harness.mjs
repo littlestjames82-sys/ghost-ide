@@ -19,8 +19,8 @@ ck("A11 signer is the build.sh keystore constant",
    batch 1 (branches), 141/131 after batch 2 (stash),
    144/134 after Cycle 8 batch 3 (tags + amend). */
 ck("A12 census re-derived: 183 desktop / 136 Java (Desktop Cycle 2: +12 LSP routes, +2 run-record routes in D2, +10 MCP routes in D8) (Desktop Cycle 3 D5: +5 embed routes) (Mobile Cycle 3 S1: +3 desktop / +2 Java task-record routes, census 197 / 138) (Mobile Cycle 3 M10: +7 desktop supervision routes, census 204 / 138; v3.31 +1 /api/file/chunk route on both servers, now 206 / 142; v3.32 +1 desktop sync-hashes route, +3 Java sync routes (hashes/bundle/apply) for parity)",
-   (py.match(/parsed\.path ==/g) || []).length === 219 &&
-   (java.match(/path\.equals\("\/api/g) || []).length === 168);
+   (py.match(/parsed\.path ==/g) || []).length === 220 &&
+   (java.match(/path\.equals\("\/api/g) || []).length === 169);
 ck("A13 datapack name pins unchanged",
    py.includes('r"data-pack-[A-Za-z0-9_.-]+"') &&
    py.includes('".." in'));

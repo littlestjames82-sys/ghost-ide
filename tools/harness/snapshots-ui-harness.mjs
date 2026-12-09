@@ -253,9 +253,9 @@ ck("SNAP server: census unchanged at 219 desktop / "
    + "168 Java route occurrences (param extension, "
    + "no new routes)",
    (serverPy.match(/parsed\.path ==/g) || []).length
-     === 219 &&
+     === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 168);
+     .length === 169);
 ck("SNAP server: baselines ride the existing binary "
    + "file route (G25 /api/file64) on both servers, "
    + "with its 8 MB cap",

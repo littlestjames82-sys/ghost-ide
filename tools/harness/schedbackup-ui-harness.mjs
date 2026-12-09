@@ -134,7 +134,7 @@ ck("SCHED py: the scheduler thread starts in main and " +
    serverPy.includes('DATA_DIR / "backup-schedules.json"') &&
    serverPy.includes('DATA_DIR / "backup-sched.key"'));
 ck("SCHED py: version train at 3.64.0",
-   serverPy.includes('APP_VERSION = "3.64.0"'));
+   serverPy.includes('APP_VERSION = "3.65.0"'));
 
 /* ---------- phone ---------- */
 ck("SCHED java: the three schedule routes exist in " +
@@ -179,11 +179,11 @@ ck("SCHED manifest: the alarm receiver is registered " +
      + '.SCHEDULE_EXACT_ALARM"'));
 
 /* ---------- census ---------- */
-ck("SCHED census: 219 desktop / 168 Java route " +
+ck("SCHED census: 220 desktop / 169 Java route " +
    "occurrences (+3 schedule routes per server)",
-   (serverPy.match(/parsed\.path ==/g) || []).length === 219 &&
+   (serverPy.match(/parsed\.path ==/g) || []).length === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 168);
+     .length === 169);
 
 /* ---------- live drive of the @@SCHEDBACKUP@@ block ---------- */
 const blkStart = src.indexOf("/*@@SCHEDBACKUP@@*/");

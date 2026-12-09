@@ -5582,6 +5582,7 @@ async function saveFile() {
   });
   pairNoteSaved();
   actRecord("edit", { f: currentFile });
+  tlNoteLanded();
   lspDidSave(currentFile);
   dirty = false;
   tabDirty.set(currentFile, false);
@@ -12041,7 +12042,7 @@ async function openTimeMachine(path) {
   await tmLoadFileLog(null);
 }
 
-async function openRepoTimeline() {
+async function openRepoTimeline(atHash) {
   if (sshRefuse()) return;
   tmState.mode = "repo";
   tmState.path = null;
@@ -12075,6 +12076,13 @@ async function openRepoTimeline() {
       return;
     }
     tmState.idx = 0;
+    if (atHash) {
+      /* v3.65: the activity timeline routes a commit
+         entry here, at that commit. */
+      const k = tmState.commits.findIndex(
+        (c) => c.hash === atHash);
+      if (k >= 0) tmState.idx = k;
+    }
     await tmRender();
   } catch (e) {
     tmEmptyState("Could not reach the server.");
@@ -13196,6 +13204,7 @@ $("commitBtn").onclick = async () => {
   const d = await postJson("/api/git/commit", { message: msg });
   if (d.error) { alert(d.error); return; }
   actRecord("commit", {});
+  tlNoteLanded();
   $("commitMsg").value = "";
   addMsg("SYSTEM", "Committed: " + d.output);
   refreshGit();
@@ -18483,6 +18492,7 @@ const I18N = {
   toolSlice: { en: "Save slice as file", es: "Guardar recorte como archivo" },
   toolHistory: { en: "Local history", es: "Historial local" },
   toolTreeCkpts: { en: "🌳 Tree checkpoints", es: "🌳 Puntos de control del árbol" },
+  toolTimeline: { en: "🕰 Activity timeline", es: "🕰 Línea de tiempo de actividad" },
   toolRepoMap: { en: "Repo map", es: "Mapa del repositorio" },
   toolTests: { en: "Test runner", es: "Ejecutar pruebas" },
   toolDebug: { en: "Debug this file", es: "Depurar este archivo" },
@@ -22151,6 +22161,7 @@ const COMMANDS = [
   { title: "Code health", run: () => $("toolHealth").click() },
   { title: "Streaks & digest", run: () => $("toolStreaks").click() },
   { title: "Tree checkpoints", run: () => $("toolTreeCkpts").click() },
+  { title: "Activity timeline", run: () => $("toolTimeline").click() },
   { title: "Dev utilities", run: () => $("toolUtils").click() },
   { title: "Review changes (pre-commit)", run: () => $("gitReview").click() },
   { title: "Context lab", run: () => $("toolContext").click() },
@@ -22699,6 +22710,39 @@ $("toolTreeCkpts").onclick = () => {
   hideTools();
   openTreeCheckpointsPanel();
 };
+$("toolTimeline").onclick = () => {
+  hideTools();
+  openTimeline();
+};
+
+async function loadHistorySnapshotIntoEditor(path, ts) {
+  /* The Local History restore flow, shared by the
+     per-file history panel and the v3.65 activity
+     timeline: the snapshot loads INTO the editor -
+     nothing is written until the user saves, and
+     that save snapshots the current version in
+     turn, so the restore is itself undoable. */
+  if (path !== currentFile) await openFile(path);
+  if (!view) return;
+  const p = pathParts(path);
+  let u = "/api/history/file?path=" +
+    encodeURIComponent(p.rel) + "&ts=" +
+    encodeURIComponent(ts);
+  if (p.qualified)
+    u += "&root=" + encodeURIComponent(p.root);
+  const rr = await fetch(u);
+  const dd = await rr.json();
+  if (dd.error) { alert(dd.error); return; }
+  accepting = true;
+  view.dispatch({ changes: {
+    from: 0, to: view.state.doc.length,
+    insert: dd.content },
+    selection: { anchor: 0 } });
+  accepting = false;
+  setSaveState("snapshot " + fmtSnapTs(ts) +
+    " loaded - Save to keep it");
+  view.focus();
+}
 $("toolHistory").onclick = async () => {
   hideTools();
   if (!currentFile) { alert("Open a file first."); return; }
@@ -22748,20 +22792,9 @@ $("toolHistory").onclick = async () => {
     row.textContent = "🕘 " + fmtSnapTs(e.ts) + "  ·  " +
       Math.max(1, Math.round(e.size / 1024)) + " KB" + delta;
     row.onclick = async () => {
-      const rr = await fetch("/api/history/file?path=" +
-        encodeURIComponent(currentFile) + "&ts=" +
-        encodeURIComponent(e.ts));
-      const dd = await rr.json();
-      if (dd.error) { alert(dd.error); return; }
-      accepting = true;
-      view.dispatch({ changes: {
-        from: 0, to: view.state.doc.length, insert: dd.content },
-        selection: { anchor: 0 } });
-      accepting = false;
+      await loadHistorySnapshotIntoEditor(currentFile,
+        e.ts);
       $("todoPanel").classList.add("hidden");
-      setSaveState("snapshot " + fmtSnapTs(e.ts) +
-        " loaded - Save to keep it");
-      view.focus();
     };
     box.appendChild(row);
   }
@@ -23682,6 +23715,214 @@ window.__ghostTreeChkpt = { TREE_CKPT_CAP_BYTES,
   treeChkptConfirmText, treeChkptSkippedNote,
   treeChkptEntryLine };
 
+/* ---------------- v3.65: global activity timeline ----
+   One chronological view over the records the app
+   already keeps - Local History snapshots (edits),
+   tree checkpoints, agent run records, git commits
+   and encrypted backups - with each entry's rollback
+   routed to the flow that already owns it. The
+   timeline keeps NO store of its own and adds NO
+   rollback machinery: a file entry loads its Local
+   History snapshot into the editor (the history
+   flow), a checkpoint or run entry restores through
+   restoreTreeCheckpointById (the v3.52 transactional
+   restore, confirm copy included), a commit entry
+   opens the time machine (view-only - never a git
+   rollback), a backup entry runs the backup
+   panel's restore flow. Whole-tree rollback exists
+   exactly where it is coherent: checkpoints. There
+   is deliberately no cross-store "rewind" that
+   stitches file versions from different times into
+   one tree.
+   Sources differ by platform and the panel says
+   which fed it: agent run records are a desktop
+   store (the phone's server keeps none), so on the
+   phone that source is simply absent from the list
+   and named in the source line. */
+/*@@TIMELINE@@*/
+const TL_KINDS = ["edit", "run", "checkpoint",
+  "restore", "commit", "backup"];
+const TL_FILTERS = [["all", "All"], ["edit", "Edits"],
+  ["run", "Agent runs"],
+  ["checkpoint", "Checkpoints"],
+  ["restore", "Restores"], ["commit", "Commits"],
+  ["backup", "Backups"]];
+const TL_CAP = 400;
+const TL_SCHED_RE =
+  /^ghostide-backup-sched-\d{8}-\d{6}\.ghostbak$/;
+function tlMs(iso) {
+  if (typeof iso === "number") return iso;
+  const t = Date.parse(iso || "");
+  return isNaN(t) ? 0 : t;
+}
+function tlKb(bytes) {
+  return Math.max(1, Math.round((bytes || 0) / 1024));
+}
+function tlSortEntries(entries) {
+  entries.sort((a, b) => (b.at - a.at) ||
+    (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return entries;
+}
+function tlAssemble(src) {
+  src = src || {};
+  const entries = [];
+  const present = { history: false,
+    checkpoints: false, runs: false, commits: false,
+    backups: false };
+  for (const list of src.historyLists || []) {
+    if (!list || !Array.isArray(list.entries))
+      continue;
+    present.history = true;
+    for (const e of list.entries) {
+      const qualified = list.root &&
+        list.root !== "primary"
+        ? list.root + "::" + e.path : e.path;
+      entries.push({
+        key: "edit:" + qualified + ":" + e.ts,
+        at: e.at || 0, kind: "edit", label: e.path,
+        detail: "Local History snapshot · " +
+          tlKb(e.size) + " KB" +
+          (list.root && list.root !== "primary"
+            ? " · root: " +
+              (list.rootName || list.root) : ""),
+        action: { type: "history", path: qualified,
+          ts: e.ts },
+        actionLabel: "Load this version into " +
+          "the editor",
+        note: "" });
+    }
+  }
+  if (src.checkpoints &&
+      Array.isArray(src.checkpoints.checkpoints)) {
+    present.checkpoints = true;
+    for (const ck of src.checkpoints.checkpoints) {
+      const isRestore = ck.label === "pre-restore";
+      entries.push({
+        key: "ckpt:" + ck.id,
+        at: tlMs(ck.createdAt),
+        kind: isRestore ? "restore" : "checkpoint",
+        label: isRestore
+          ? "Pre-restore safety checkpoint"
+          : (ck.task || "Agent checkpoint"),
+        detail: (ck.files || 0) + " file(s), " +
+          tlKb(ck.bytes) + " KB" + (isRestore
+            ? " · taken before a restore"
+            : " · whole-workspace checkpoint"),
+        action: { type: "checkpoint", id: ck.id },
+        actionLabel: "Restore workspace to this " +
+          "checkpoint",
+        note: "" });
+    }
+  }
+  if (src.runs && Array.isArray(src.runs.runs)) {
+    present.runs = true;
+    for (const run of src.runs.runs) {
+      const has = !!run.treeCheckpoint;
+      const first = String(run.task || "")
+        .split("\n")[0].trim();
+      entries.push({
+        key: "run:" + (run.id || ""),
+        at: tlMs(run.endedAt || run.startedAt),
+        kind: "run",
+        label: first ||
+          (run.mode === "plan" ? "Plan run"
+            : "Agent run"),
+        detail: (run.mode === "plan" ? "Plan run"
+            : "Agent run") + " · " +
+          (run.outcome || "finished") + " · " +
+          (run.files || 0) + " file(s) changed",
+        action: has
+          ? { type: "checkpoint",
+              id: run.treeCheckpoint } : null,
+        actionLabel: has
+          ? "Restore workspace to this checkpoint"
+          : "",
+        note: has ? "" : "view only - " +
+          (run.treeCheckpointSkipped === "too-large"
+            ? "the tree checkpoint was skipped " +
+              "(workspace too large)"
+            : "no tree checkpoint was taken for " +
+              "this run") });
+    }
+  }
+  if (src.commits &&
+      Array.isArray(src.commits.commits)) {
+    present.commits = true;
+    for (const c of src.commits.commits) {
+      entries.push({
+        key: "commit:" + c.hash,
+        at: (c.date || 0) * 1000, kind: "commit",
+        label: c.subject || "(no subject)",
+        detail: "Commit " +
+          String(c.hash || "").slice(0, 7) +
+          (c.author ? " · " + c.author : ""),
+        action: { type: "timemachine",
+          hash: c.hash },
+        actionLabel: "Open in the time machine",
+        note: "" });
+    }
+  }
+  if (src.files && Array.isArray(src.files.files)) {
+    present.backups = true;
+    for (const f of src.files.files) {
+      if (f.type !== "file") continue;
+      if (!f.path.startsWith("backups/") ||
+          !f.path.endsWith(".ghostbak")) continue;
+      const name = f.path.split("/").pop();
+      entries.push({
+        key: "backup:" + f.path,
+        at: f.mtime || 0, kind: "backup",
+        label: name,
+        detail: "Encrypted backup · " +
+          tlKb(f.size) + " KB" +
+          (TL_SCHED_RE.test(name)
+            ? " · scheduled" : ""),
+        action: { type: "backup", path: f.path },
+        actionLabel: "Restore this backup",
+        note: "" });
+    }
+  }
+  tlSortEntries(entries);
+  const total = entries.length;
+  return { entries: entries.slice(0, TL_CAP), total,
+    present };
+}
+function tlFilter(entries, kind) {
+  if (!kind || kind === "all")
+    return (entries || []).slice();
+  return (entries || []).filter(
+    (e) => e.kind === kind);
+}
+function tlMergeEntries(oldList, newList) {
+  const byKey = new Map();
+  for (const e of oldList || []) byKey.set(e.key, e);
+  for (const e of newList || []) byKey.set(e.key, e);
+  return tlSortEntries(
+    Array.from(byKey.values())).slice(0, TL_CAP);
+}
+function tlSourcesLine(present) {
+  const names = { history: "Local History",
+    checkpoints: "tree checkpoints",
+    runs: "agent run records",
+    commits: "git commits", backups: "backups" };
+  const fed = [], missing = [];
+  for (const k of ["history", "checkpoints", "runs",
+      "commits", "backups"])
+    (present && present[k] ? fed : missing)
+      .push(names[k]);
+  let s = fed.length
+    ? "Built from " + fed.join(", ") + "."
+    : "No sources answered.";
+  if (missing.length)
+    s += " Not feeding this view here: " +
+      missing.join(", ") + ".";
+  return s;
+}
+/*@@TIMELINE-END@@*/
+window.__ghostTimeline = { TL_KINDS, TL_FILTERS,
+  TL_CAP, tlMs, tlAssemble, tlFilter, tlMergeEntries,
+  tlSourcesLine };
+
 async function takeTreeCheckpoint(runId, task) {
   /* v3.52: ask the server to snapshot the whole tree
      before a run starts. NEVER throws and NEVER
@@ -23694,6 +23935,7 @@ async function takeTreeCheckpoint(runId, task) {
         label: "" });
     if (d && d.ok && d.checkpoint) {
       actRecord("checkpoint", {});
+      tlNoteLanded();
       return { id: d.checkpoint.id };
     }
     if (d && d.skipped)
@@ -23789,6 +24031,182 @@ async function openTreeCheckpointsPanel() {
     box.appendChild(rrow);
   }
   $("todoPanel").classList.remove("hidden");
+}
+
+/* ---------------- v3.65: activity timeline glue ----
+   The panel assembles the @@TIMELINE@@ view from the
+   live sources each time it opens, and refreshes in
+   place (merged via tlMergeEntries) when a record
+   lands while it is open - tlNoteLanded is called
+   from the same choke points actRecord is: a save,
+   a tree checkpoint, a finished run, a commit, a
+   backup. It never polls. Rollback buttons route to
+   the owning flows and nothing else. */
+let tlOpen = false;
+let tlFilterKind = "all";
+let tlEntries = [];
+let tlPresent = null;
+
+async function tlFetchSources() {
+  await ensureRoots();
+  const historyLists = [];
+  for (const root of rootsState) {
+    try {
+      const r = await fetch("/api/history/all" +
+        (root.primary
+          ? ""
+          : "?root=" + encodeURIComponent(root.id)));
+      const d = await r.json();
+      if (d && Array.isArray(d.entries))
+        historyLists.push({ root: root.id,
+          rootName: root.name,
+          entries: d.entries });
+    } catch (e) { /* source absent for this root */ }
+  }
+  const grab = async (url) => {
+    try {
+      const r = await fetch(url);
+      return await r.json();
+    } catch (e) { return null; }
+  };
+  const parts = await Promise.all([
+    grab("/api/checkpoints"),
+    grab("/api/agent-runs"),
+    grab("/api/git/log?full=1"),
+    grab("/api/files")]);
+  return { historyLists, checkpoints: parts[0],
+    runs: parts[1], commits: parts[2],
+    files: parts[3] };
+}
+
+const TL_ICONS = { edit: "🖊", run: "🤖",
+  checkpoint: "🌳", restore: "↩", commit: "🔖",
+  backup: "🔐" };
+
+function tlRender() {
+  const box = $("todoResults");
+  while (box.firstChild) box.removeChild(box.firstChild);
+  const src = document.createElement("div");
+  src.className = "dim";
+  src.textContent = tlSourcesLine(tlPresent) +
+    " Rollback goes through the flow that owns " +
+    "each record - nothing here rewrites git " +
+    "history or stitches a tree together from " +
+    "different times.";
+  box.appendChild(src);
+  const chips = document.createElement("div");
+  chips.className = "row";
+  for (const [kind, label] of TL_FILTERS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label +
+      (kind === tlFilterKind ? " ✓" : "");
+    b.onclick = () => {
+      tlFilterKind = kind;
+      tlRender();
+    };
+    chips.appendChild(b);
+  }
+  box.appendChild(chips);
+  const shown = tlFilter(tlEntries, tlFilterKind);
+  if (!shown.length) {
+    const el = document.createElement("div");
+    el.className = "dim";
+    el.textContent = tlEntries.length
+      ? "Nothing of this kind yet."
+      : "Nothing recorded yet. Saves, agent runs, " +
+        "checkpoints, commits and backups will " +
+        "appear here as they happen.";
+    box.appendChild(el);
+    return;
+  }
+  for (const e of shown) {
+    const row = document.createElement("div");
+    row.className = "findRow";
+    row.textContent = (TL_ICONS[e.kind] || "·") +
+      " " + (e.at
+        ? new Date(e.at).toLocaleString()
+        : "unknown time") + " - " + e.label;
+    box.appendChild(row);
+    const det = document.createElement("div");
+    det.className = "dim";
+    det.textContent = "   " + e.detail;
+    box.appendChild(det);
+    if (e.action) {
+      const arow = document.createElement("div");
+      arow.className = "findRow";
+      arow.textContent = "   ↩ " + e.actionLabel;
+      arow.onclick = () => tlDoAction(e);
+      box.appendChild(arow);
+    } else if (e.note) {
+      const nrow = document.createElement("div");
+      nrow.className = "dim";
+      nrow.textContent = "   " + e.note;
+      box.appendChild(nrow);
+    }
+  }
+}
+
+async function tlDoAction(entry) {
+  const a = entry.action;
+  if (!a) return;
+  if (a.type === "history") {
+    $("todoPanel").classList.add("hidden");
+    tlOpen = false;
+    await loadHistorySnapshotIntoEditor(a.path, a.ts);
+  } else if (a.type === "checkpoint") {
+    $("todoPanel").classList.add("hidden");
+    tlOpen = false;
+    await restoreTreeCheckpointById(a.id);
+  } else if (a.type === "timemachine") {
+    $("todoPanel").classList.add("hidden");
+    tlOpen = false;
+    await openRepoTimeline(a.hash);
+  } else if (a.type === "backup") {
+    await restoreBackupFlow(a.path);
+  }
+}
+
+async function openTimeline() {
+  if (sshRefuse()) return;
+  hideTools();
+  tlOpen = true;
+  tlFilterKind = "all";
+  $("todoTitle").textContent =
+    "🕰 Activity timeline";
+  const box = $("todoResults");
+  while (box.firstChild) box.removeChild(box.firstChild);
+  const wait = document.createElement("div");
+  wait.className = "dim";
+  wait.textContent = "Loading…";
+  box.appendChild(wait);
+  $("todoPanel").classList.remove("hidden");
+  const built = tlAssemble(await tlFetchSources());
+  tlEntries = built.entries;
+  tlPresent = built.present;
+  tlRender();
+}
+
+async function tlRefresh() {
+  try {
+    const built = tlAssemble(await tlFetchSources());
+    tlEntries = tlMergeEntries(tlEntries,
+      built.entries);
+    tlPresent = built.present;
+    tlRender();
+  } catch (e) { /* a failed refresh keeps the view */ }
+}
+
+function tlNoteLanded() {
+  if (!tlOpen) return;
+  const panel = $("todoPanel");
+  if (!panel || panel.classList.contains("hidden"))
+    return;
+  /* The todoPanel is shared: only refresh when the
+     timeline is still the panel on show. */
+  if ($("todoTitle").textContent !==
+      "🕰 Activity timeline") return;
+  tlRefresh();
 }
 
 /* ---------------- Mobile Cycle 3, S1: portable task
@@ -24010,6 +24428,7 @@ function postRunRecord(fields) {
     const rec = buildRunRecord(fields);
     actRecord("agent", { task: rec.task,
       outcome: rec.outcome, mode: rec.mode });
+    tlNoteLanded();
     postJson("/api/agent-runs", rec).catch(() => {});
     /* S1: the same run also leaves a portable task
        record in the shared format. postRunRecord is
@@ -37739,6 +38158,50 @@ $("toolPwa").onclick = openPwaWizard;
    the phone build, see server.py / BackupCrypto.java).
    The passphrase is never stored anywhere; lose it and
    the backup is unrecoverable, by design. */
+async function restoreBackupFlow(p) {
+  /* The backup restore flow, shared by the backup
+     panel and the v3.65 activity timeline: prompt,
+     inspect (decrypts and validates without touching
+     a file), confirm with the backup's real facts,
+     then restore through the existing endpoint. */
+  const pw = prompt("Passphrase for this backup:");
+  if (!pw) return;
+  // R7: preview first - decrypts and validates
+  // without touching a file.
+  const ins = await postJson("/api/backup/inspect",
+    { path: p, passphrase: pw });
+  if (ins.error) { alert(ins.error); return; }
+  const kb = Math.max(1, Math.round(ins.bytes / 1024));
+  if (!confirm("Restore " + p + "?\nBackup from "
+      + (ins.created || "unknown date")
+      + (ins.appVersion
+        ? " - made by GhostIDE " + ins.appVersion : "")
+      + " - "
+      + ins.files + " files, " + kb + " KB, format v"
+      + ins.version + ". Files with the same names "
+      + "are overwritten.")) return;
+  const d = await postJson("/api/backup/restore",
+    { path: p, passphrase: pw });
+  if (d.error) { alert(d.error); return; }
+  // v3.55: a successful restore of a scheduled
+  // backup is a restore drill - record it so the
+  // schedule section can show when the last one
+  // happened. Best-effort: the restore already
+  // succeeded either way.
+  if (sbIsSchedName(p.split("/").pop())) {
+    try {
+      await postJson("/api/backup/schedule",
+        { action: "drill", path: p });
+    } catch (e) { /* drill record is a nicety */ }
+  }
+  addMsg("SYSTEM", "🔐 Restored " + d.files
+    + " files (" + d.bytes + " bytes) from " + p
+    + ".");
+  $("todoPanel").classList.add("hidden");
+  tlOpen = false;
+  await loadFiles();
+}
+
 async function openBackup() {
   hideTools();
   $("todoTitle").textContent = "Encrypted backup";
@@ -37773,6 +38236,7 @@ async function openBackup() {
       { passphrase: pw });
     if (d.error) { alert(d.error); return; }
     actRecord("backup", { f: d.path || "" });
+    tlNoteLanded();
     addMsg("SYSTEM", "🔐 Backup created: " + d.path
       + " (" + d.files + " files, "
       + Math.round(d.size / 1024) + " KB). Move it off "
@@ -37804,43 +38268,7 @@ async function openBackup() {
     row.textContent = "↩ Restore " + p
       + (sbIsSchedName(p.split("/").pop())
         ? " · scheduled" : "");
-    row.onclick = async () => {
-      const pw = prompt("Passphrase for this backup:");
-      if (!pw) return;
-      // R7: preview first - decrypts and validates
-      // without touching a file.
-      const ins = await postJson("/api/backup/inspect",
-        { path: p, passphrase: pw });
-      if (ins.error) { alert(ins.error); return; }
-      const kb = Math.max(1, Math.round(ins.bytes / 1024));
-      if (!confirm("Restore " + p + "?\nBackup from "
-          + (ins.created || "unknown date")
-          + (ins.appVersion
-            ? " - made by GhostIDE " + ins.appVersion : "")
-          + " - "
-          + ins.files + " files, " + kb + " KB, format v"
-          + ins.version + ". Files with the same names "
-          + "are overwritten.")) return;
-      const d = await postJson("/api/backup/restore",
-        { path: p, passphrase: pw });
-      if (d.error) { alert(d.error); return; }
-      // v3.55: a successful restore of a scheduled
-      // backup is a restore drill - record it so the
-      // schedule section can show when the last one
-      // happened. Best-effort: the restore already
-      // succeeded either way.
-      if (sbIsSchedName(p.split("/").pop())) {
-        try {
-          await postJson("/api/backup/schedule",
-            { action: "drill", path: p });
-        } catch (e) { /* drill record is a nicety */ }
-      }
-      addMsg("SYSTEM", "🔐 Restored " + d.files
-        + " files (" + d.bytes + " bytes) from " + p
-        + ".");
-      $("todoPanel").classList.add("hidden");
-      await loadFiles();
-    };
+    row.onclick = () => restoreBackupFlow(p);
     box.appendChild(row);
   }
   await renderSchedBackup(box);

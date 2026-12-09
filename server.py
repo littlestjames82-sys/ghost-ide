@@ -28,7 +28,7 @@ WORKSPACE = Path(os.environ.get(
     "GHOST_IDE_WORKSPACE", ROOT / "playground")).resolve()
 PORT = int(os.environ.get("GHOST_IDE_PORT", "5173"))
 HOST = os.environ.get("GHOST_IDE_HOST", "127.0.0.1")
-APP_VERSION = "3.64.0"
+APP_VERSION = "3.65.0"
 FROZEN = getattr(sys, "frozen", False)
 
 # Desktop Cycle 1 (v3.11.0): portable mode, the desktop
@@ -3405,6 +3405,42 @@ def snapshot_history(p, new_content, base=None):
             extra.unlink()
     except Exception:
         pass
+
+
+def _history_all(base):
+    """v3.65.0: every Local History snapshot under one
+    root, newest first - the activity timeline's edit
+    source. Read-only: listing moves no bytes. The
+    snapshot file's mtime is the instant it was
+    written, which is what "at" carries (epoch ms),
+    so entries order honestly against the timeline's
+    other sources. Capped so a long-lived workspace
+    cannot flood the panel."""
+    import re as _re
+    hroot = base / ".ghostide-history"
+    out = []
+    if hroot.is_dir():
+        for snap in hroot.rglob("*.snap"):
+            stem = snap.name[:-5]
+            dot = stem.rfind(".")
+            if dot < 0:
+                continue
+            ts = stem[dot + 1:]
+            if not _re.fullmatch(r"[\d-]+", ts):
+                continue
+            rel = snap.relative_to(hroot)
+            parent = str(rel.parent)
+            path = stem[:dot] if parent == "." \
+                else parent + "/" + stem[:dot]
+            try:
+                st = snap.stat()
+            except OSError:
+                continue
+            out.append({"path": path, "ts": ts,
+                        "size": st.st_size,
+                        "at": int(st.st_mtime * 1000)})
+    out.sort(key=lambda e: e["at"], reverse=True)
+    return out[:500]
 
 
 def check_output_info(output):
@@ -11065,14 +11101,35 @@ class Handler(SimpleHTTPRequestHandler):
                             entry["mtime"] = 0
                     out.append(entry)
                 return self.send_json({"files": out})
+            if parsed.path == "/api/history/all":
+                # v3.65.0: the activity timeline's edit
+                # source - every Local History snapshot
+                # in one root (see _history_all).
+                # Read-only. Absent from the SSH
+                # allowlists like the other history
+                # routes, so it refuses while a remote
+                # workspace is active.
+                qs = urllib.parse.parse_qs(parsed.query)
+                try:
+                    base = _root_base_for(qs)
+                except ValueError as e:
+                    return self.send_json(
+                        {"error": str(e)}, status=400)
+                return self.send_json(
+                    {"entries": _history_all(base)})
             if parsed.path == "/api/history":
                 # Local History (Phase 11): snapshots of one file.
+                # v3.65.0: ?root= resolves the file's own
+                # root, as the phone's handler already
+                # did - saves snapshot into that root, so
+                # reads must look there too.
                 import re as _re
                 qs = urllib.parse.parse_qs(parsed.query)
                 rel = qs["path"][0]
-                safe_path(rel)
+                base = _root_base_for(qs)
+                safe_path_in(base, rel)
                 rp = Path(rel)
-                hdir = (WORKSPACE / ".ghostide-history" / rp.parent)
+                hdir = (base / ".ghostide-history" / rp.parent)
                 entries = []
                 if hdir.is_dir():
                     for s in sorted(hdir.glob(rp.name + ".*.snap"),
@@ -11086,11 +11143,12 @@ class Handler(SimpleHTTPRequestHandler):
                 qs = urllib.parse.parse_qs(parsed.query)
                 rel = qs["path"][0]
                 ts = qs["ts"][0]
-                safe_path(rel)
+                base = _root_base_for(qs)
+                safe_path_in(base, rel)
                 if not _re.fullmatch(r"[\d-]+", ts):
                     raise ValueError("bad snapshot id")
                 rp = Path(rel)
-                snap = (WORKSPACE / ".ghostide-history" / rp.parent
+                snap = (base / ".ghostide-history" / rp.parent
                         / (rp.name + "." + ts + ".snap"))
                 if not snap.is_file():
                     raise ValueError("snapshot not found")
