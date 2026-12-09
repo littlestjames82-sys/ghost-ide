@@ -46,8 +46,8 @@ ck("CRASH manifest: GhostApp is the registered " +
    "Application class",
    manifestXml.includes('android:name=".GhostApp"'));
 ck("CRASH manifest: 3.64.0 / versionCode 251",
-   manifestXml.includes('android:versionName="3.70.0"') &&
-   manifestXml.includes('android:versionCode="269"'));
+   manifestXml.includes('android:versionName="3.71.0"') &&
+   manifestXml.includes('android:versionCode="270"'));
 ck("CRASH manifest: permissions still exactly 8 " +
    "(crash catching needs none)",
    count(manifestXml, "<uses-permission") === 8);

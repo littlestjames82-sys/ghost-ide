@@ -11738,6 +11738,9 @@ if (gitAmendBtn)
   };
 
 async function refreshGit() {
+  /* v3.71.0: git actions land here - refresh the
+     health glance if the Tools panel is open. */
+  glanceNoteLanded();
   refreshGhRemote();
   const box = $("gitChanges");
   if (!box) return;
@@ -13980,6 +13983,10 @@ async function refreshWsLabel() {
     $("wsPath").title = d.workspace || "";
     wsRemote = !!d.remote;
     wsRemoteInfo = d.ssh || null;
+    /* v3.71.0: the dep-scan session cache keys
+       itself by this label (window property - no
+       TDZ risk from this early-called function). */
+    window.__glWsLabel = d.workspace || "";
     const chip = $("wsRemoteChip");
     if (chip) {
       chip.textContent = wsRemote
@@ -14605,6 +14612,17 @@ function psSaveMeta(meta) {
 }
 async function psOpenSwitcher() {
   psCurrentLabel = await refreshWsLabel();
+  /* v3.71.0: the current project's mini-glance is
+     computed live at switcher open (and cached
+     into the meta map for later as-of display);
+     other projects read their cached snapshot. */
+  psLiveGlance = null;
+  if (!wsRemote) {
+    try {
+      psLiveGlance = await glanceLiveSnapshot(
+        psCurrentLabel);
+    } catch (e) { /* the switcher still opens */ }
+  }
   psCands = psCandidates(wsRecents, psLoadMeta(),
     psCurrentLabel);
   psLastQuery = null;
@@ -14668,6 +14686,16 @@ function psRenderProjects(q) {
       (c.missing ? "  ·  folder missing"
         : rel ? "  ·  " + rel : "");
     row.appendChild(sub);
+    /* v3.71.0: per-project health mini-glance -
+       live for the current project, the cached
+       snapshot with its as-of date for the rest. */
+    const glLine = glanceMiniFor(c);
+    if (glLine) {
+      const gd = document.createElement("div");
+      gd.className = "psSub";
+      gd.textContent = glLine;
+      row.appendChild(gd);
+    }
     row.onclick = () => { psSel = i; psConfirm(c); };
     list.appendChild(row);
   });
@@ -14716,6 +14744,495 @@ async function psConfirm(c) {
       "in the project switcher (Ctrl+P).");
   }
 }
+
+/*@@GLANCE@@*/
+/* v3.71.0 Workspace health glance - the pure half.
+   An aggregator over records the app already keeps;
+   this block only shapes them into rows. Audit map
+   (each row, its source, its scoping truth):
+   - Tests: the test runner's own record
+     (localStorage ghostide.lastTests, written by
+     noteTestRun). It is NOT tied to a project - it
+     is the last run recorded anywhere in this app
+     session - so the row is a session row: a record
+     older than the page load is reported as "Not
+     run this session" with the old numbers shown
+     as history, never as this project's verdict.
+   - Git: GET /api/git/status for the current
+     workspace (repo, branch, changes, conflicts,
+     ahead, behind). A fetch failure is
+     "Unavailable"; repo:false is "Not a repo"; a
+     repo with zero changes is "clean" - unknown
+     and zero are different rows, on purpose.
+   - Biggest files: GET /api/files entries carry
+     size on both servers (the G25 asset-browser
+     fields); the top five by size, from the real
+     listing of the primary root.
+   - Last backup: the same listing's backups/*.ghostbak
+     entries (mtime + the v3.55 scheduled-name
+     pattern) - the backup panel's own source.
+   - Last checkpoint: GET /api/checkpoints, the
+     v3.52 list (the server sorts newest first;
+     this block still takes the max createdAt
+     rather than trusting order).
+   - TODO markers: GET /api/todos, the server
+     marker scan the status-bar chip already reads.
+   - Dependencies: the v3.42 depScanProject result
+     ONLY when a scan already ran this session
+     (the dep panel or the ship check records it
+     through noteDepScan, keyed by workspace
+     label). The glance never starts a scan just
+     to fill the row - unscanned is "Not scanned".
+   Counts and values only; there is no combined
+   verdict anywhere in this feature. */
+function glFmtBytes(n) {
+  n = Number(n) || 0;
+  if (n < 0) n = 0;
+  if (n < 1024) return n + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024, i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024; i++;
+  }
+  return (Math.round(v * 10) / 10) + " " + units[i];
+}
+function glRelTime(ts, now) {
+  if (typeof ts !== "number" || !ts) return "";
+  const s = Math.max(0, Math.floor((now - ts) / 1000));
+  if (s < 60) return "just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m ago";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h ago";
+  return Math.floor(h / 24) + "d ago";
+}
+function glTestsRow(rec, sessionStart) {
+  if (!rec || typeof rec.at !== "number" ||
+      rec.at < sessionStart)
+    return { key: "tests", label: "Tests",
+      state: "unknown", value: "Not run this session",
+      detail: rec && typeof rec.at === "number"
+        ? "Last recorded " +
+          new Date(rec.at).toLocaleString() + ": " +
+          (rec.passed || 0) + " passed, " +
+          (rec.failed || 0) + " failed - from an " +
+          "earlier session."
+        : "No test run is on record. The test " +
+          "record is kept for the session, not " +
+          "per project.",
+      jump: "tests" };
+  return { key: "tests", label: "Tests",
+    state: rec.failed > 0 ? "bad" : "ok",
+    value: (rec.passed || 0) + " passed · " +
+      (rec.failed || 0) + " failed",
+    detail: "Last run " +
+      new Date(rec.at).toLocaleString() +
+      " · session record, not tied to a project",
+    jump: "tests" };
+}
+function glGitRow(status) {
+  if (!status)
+    return { key: "git", label: "Git",
+      state: "unknown", value: "Unavailable",
+      detail: "Git status did not answer.",
+      jump: "git" };
+  if (!status.repo)
+    return { key: "git", label: "Git",
+      state: "unknown", value: "Not a repo",
+      detail: "This workspace is not a git repository.",
+      jump: "git" };
+  const branch = status.branch || "(detached)";
+  const conflicts = (status.conflicts || []).length;
+  const dirty = (status.changes || []).length;
+  const dist = [];
+  if (status.ahead) dist.push(status.ahead + " ahead");
+  if (status.behind)
+    dist.push(status.behind + " behind");
+  if (conflicts)
+    return { key: "git", label: "Git", state: "bad",
+      value: branch + " · " + conflicts +
+        " conflicted file(s)",
+      detail: dist.join(", "), jump: "git" };
+  return { key: "git", label: "Git",
+    state: dirty ? "warn" : "ok",
+    value: branch + (dirty
+      ? " · " + dirty + " uncommitted change(s)"
+      : " · clean"),
+    detail: dist.length
+      ? dist.join(", ") + " of the tracked upstream"
+      : "",
+    jump: "git" };
+}
+function glBiggest(files, limit) {
+  if (!files) return null;
+  const lim = limit || 5;
+  return files
+    .filter((f) => f && f.type === "file")
+    .slice()
+    .sort((a, b) => ((b.size || 0) - (a.size || 0)) ||
+      String(a.path).localeCompare(String(b.path)))
+    .slice(0, lim)
+    .map((f) => ({ path: f.path, size: f.size || 0 }));
+}
+const GL_SCHED_RE =
+  /^ghostide-backup-sched-\d{8}-\d{6}\.ghostbak$/;
+function glBackupPick(files) {
+  let best = null;
+  for (const f of files || []) {
+    if (!f || f.type !== "file") continue;
+    if (!f.path.startsWith("backups/") ||
+        !f.path.endsWith(".ghostbak")) continue;
+    if (!best || (f.mtime || 0) > (best.mtime || 0) ||
+        ((f.mtime || 0) === (best.mtime || 0) &&
+         f.path > best.path)) best = f;
+  }
+  if (!best) return null;
+  const name = best.path.split("/").pop();
+  return { path: best.path, name, at: best.mtime || 0,
+    size: best.size || 0,
+    scheduled: GL_SCHED_RE.test(name) };
+}
+function glBackupRow(files) {
+  if (!files)
+    return { key: "backup", label: "Last backup",
+      state: "unknown", value: "Unavailable",
+      detail: "The file listing did not answer.",
+      jump: "backup" };
+  const b = glBackupPick(files);
+  if (!b)
+    return { key: "backup", label: "Last backup",
+      state: "unknown", value: "Never",
+      detail: "No .ghostbak file in the backups/ " +
+        "folder yet.",
+      jump: "backup" };
+  return { key: "backup", label: "Last backup",
+    state: "ok", value: b.name,
+    detail: (b.scheduled ? "Scheduled" : "Manual") +
+      " · " + (b.at
+        ? new Date(b.at).toLocaleString()
+        : "date unknown") +
+      " · " + glFmtBytes(b.size),
+    jump: "backup" };
+}
+function glCheckpointRow(payload) {
+  if (!payload)
+    return { key: "checkpoint",
+      label: "Last checkpoint", state: "unknown",
+      value: "Unavailable",
+      detail: "The checkpoint list did not answer.",
+      jump: "checkpoints" };
+  const list = payload.checkpoints || [];
+  if (!list.length)
+    return { key: "checkpoint",
+      label: "Last checkpoint", state: "unknown",
+      value: "None",
+      detail: "One is taken automatically before " +
+        "the next agent or plan run.",
+      jump: "checkpoints" };
+  let ck = list[0];
+  for (const c of list)
+    if (String(c.createdAt || "") >
+        String(ck.createdAt || "")) ck = c;
+  return { key: "checkpoint", label: "Last checkpoint",
+    state: "ok",
+    value: ck.label === "pre-restore"
+      ? "pre-restore safety checkpoint"
+      : (ck.task || "agent task"),
+    detail: (ck.createdAt || "") + " · " +
+      (ck.files || 0) + " file(s) · " +
+      glFmtBytes(ck.bytes || 0),
+    jump: "checkpoints" };
+}
+function glTodosRow(payload) {
+  if (!payload || !Array.isArray(payload.todos))
+    return { key: "todos", label: "TODO markers",
+      state: "unknown", value: "Unavailable",
+      detail: "The marker scan did not answer.",
+      jump: "todos" };
+  const n = payload.todos.length;
+  return { key: "todos", label: "TODO markers",
+    state: n ? "warn" : "ok",
+    value: n ? n + " open" : "None open",
+    detail: n
+      ? "TODO / FIXME / HACK / XXX across the " +
+        "project (text scan)."
+      : "No TODO, FIXME, HACK or XXX markers found.",
+    jump: "todos" };
+}
+function glDepsRow(cache, wsLabel) {
+  if (!cache || cache.ws !== wsLabel)
+    return { key: "deps", label: "Dependencies",
+      state: "unknown", value: "Not scanned",
+      detail: "Open Dependency health to scan this " +
+        "project against the offline snapshot.",
+      jump: "dephealth" };
+  return { key: "deps", label: "Dependencies",
+    state: cache.flagged > 0 ? "bad" : "ok",
+    value: cache.flagged + " flagged of " +
+      cache.total + " checked",
+    detail: "Scanned " +
+      new Date(cache.at).toLocaleString() +
+      " this session · offline snapshot, not " +
+      "live data.",
+    jump: "dephealth" };
+}
+function glAssemble(inp) {
+  const files = inp.filesPayload
+    ? (inp.filesPayload.files || []) : null;
+  const rows = [
+    glTestsRow(inp.testsRec, inp.sessionStart),
+    glGitRow(inp.gitStatus),
+    { key: "biggest", label: "Biggest files",
+      state: files ? "ok" : "unknown", value: "",
+      detail: "", items: glBiggest(files, 5),
+      jump: "file" },
+    glBackupRow(files),
+    glCheckpointRow(inp.checkpointsPayload),
+    glTodosRow(inp.todosPayload),
+    glDepsRow(inp.depCache, inp.wsLabel) ];
+  const b = files ? glBackupPick(files) : null;
+  const snap = { at: inp.now || 0, tests: null,
+    git: null, backupAt: b ? b.at : null,
+    todos: (inp.todosPayload &&
+      Array.isArray(inp.todosPayload.todos))
+      ? inp.todosPayload.todos.length : null };
+  if (inp.testsRec &&
+      typeof inp.testsRec.at === "number" &&
+      inp.testsRec.at >= inp.sessionStart)
+    snap.tests = { p: inp.testsRec.passed || 0,
+      f: inp.testsRec.failed || 0 };
+  if (inp.gitStatus)
+    snap.git = inp.gitStatus.repo
+      ? { branch: inp.gitStatus.branch ||
+          "(detached)",
+          dirty: (inp.gitStatus.changes || []).length }
+      : "norepo";
+  return { rows, snapshot: snap };
+}
+function glMiniLine(snap, now) {
+  if (!snap) return "";
+  const parts = [];
+  if (snap.tests)
+    parts.push("tests " + snap.tests.p + " passed" +
+      (snap.tests.f
+        ? ", " + snap.tests.f + " failed" : ""));
+  if (snap.git === "norepo") parts.push("not a repo");
+  else if (snap.git)
+    parts.push(snap.git.branch + (snap.git.dirty
+      ? " (" + snap.git.dirty + " dirty)"
+      : " (clean)"));
+  if (snap.backupAt)
+    parts.push("backup " +
+      glRelTime(snap.backupAt, now));
+  if (typeof snap.todos === "number")
+    parts.push(snap.todos + " TODO" +
+      (snap.todos === 1 ? "" : "s"));
+  return parts.join(" · ");
+}
+function glMetaWithSnapshot(meta, label, snap) {
+  const m = Object.assign({}, meta);
+  const e = Object.assign({}, m[label]);
+  e.glance = snap;
+  m[label] = e;
+  return m;
+}
+try { window.__ghostGlance = { glFmtBytes, glRelTime,
+  glTestsRow, glGitRow, glBiggest, glBackupPick,
+  glBackupRow, glCheckpointRow, glTodosRow,
+  glDepsRow, glAssemble, glMiniLine,
+  glMetaWithSnapshot }; } catch (e) {}
+/*@@GLANCE-END@@*/
+
+/* v3.71.0 glance glue: the card at the top of the
+   Tools panel, the dep-scan session cache, and the
+   project switcher's per-project mini line. The
+   card refreshes when the Tools panel opens and
+   when a record lands while it is visible -
+   glanceNoteLanded is called from the same choke
+   points the v3.65 timeline uses (tlNoteLanded),
+   plus noteTestRun and refreshGit for the two
+   sources the timeline does not track. No polling.
+   The switcher snapshot for the current project is
+   computed live at switcher open; other projects
+   show the snapshot cached in the v3.66 meta map
+   the last time their glance was computed, always
+   labelled with its as-of date. */
+const GL_SESSION_START = Date.now();
+let depScanCache = null;
+function noteDepScan(scan) {
+  try {
+    if (!scan || !scan.counts) return;
+    depScanCache = { ws: window.__glWsLabel || "",
+      at: Date.now(),
+      flagged: scan.counts.flagged || 0,
+      total: scan.counts.total || 0 };
+  } catch (e) { /* cache is best-effort */ }
+}
+let psLiveGlance = null;
+async function glanceFetchInputs() {
+  const grab = async (url) => {
+    try {
+      const r = await fetch(url);
+      return await r.json();
+    } catch (e) { return null; }
+  };
+  const parts = await Promise.all([
+    grab("/api/git/status"), grab("/api/files"),
+    grab("/api/checkpoints"), grab("/api/todos")]);
+  return { gitStatus: parts[0],
+    filesPayload: parts[1],
+    checkpointsPayload: parts[2],
+    todosPayload: parts[3] };
+}
+function glanceTestsRec() {
+  try {
+    return JSON.parse(
+      localStorage.getItem("ghostide.lastTests") ||
+      "null");
+  } catch (e) { return null; }
+}
+async function glanceCompute(label) {
+  const inp = await glanceFetchInputs();
+  const model = glAssemble({
+    testsRec: glanceTestsRec(),
+    sessionStart: GL_SESSION_START,
+    gitStatus: inp.gitStatus,
+    filesPayload: inp.filesPayload,
+    checkpointsPayload: inp.checkpointsPayload,
+    todosPayload: inp.todosPayload,
+    depCache: depScanCache, wsLabel: label,
+    now: Date.now() });
+  /* The snapshot is cached for the switcher only
+     when the file listing actually answered - a
+     failed fetch must not overwrite a better
+     older snapshot with emptier data. */
+  if (inp.filesPayload)
+    psSaveMeta(glMetaWithSnapshot(psLoadMeta(),
+      label, model.snapshot));
+  return model;
+}
+async function glanceLiveSnapshot(label) {
+  const model = await glanceCompute(label);
+  return model.snapshot;
+}
+function glanceJump(row) {
+  hideTools();
+  if (row.jump === "tests") openTests();
+  else if (row.jump === "git") {
+    const vg = $("viewGit");
+    if (vg) vg.click();
+  }
+  else if (row.jump === "backup") openBackup();
+  else if (row.jump === "checkpoints")
+    $("toolTreeCkpts").click();
+  else if (row.jump === "todos") $("toolTodos").click();
+  else if (row.jump === "dephealth") openDepHealth();
+}
+function glanceRowEl(row) {
+  const el = document.createElement("div");
+  el.className = "glRow";
+  const top = document.createElement("div");
+  top.className = "glTop";
+  const lab = document.createElement("span");
+  lab.className = "glLab";
+  lab.textContent = row.label;
+  top.appendChild(lab);
+  const val = document.createElement("span");
+  val.className = "glVal gl-" + row.state;
+  val.textContent = row.value;
+  top.appendChild(val);
+  el.appendChild(top);
+  if (row.detail) {
+    const det = document.createElement("div");
+    det.className = "dim glDet";
+    det.textContent = row.detail;
+    el.appendChild(det);
+  }
+  el.onclick = () => glanceJump(row);
+  return el;
+}
+function glanceRender(model) {
+  const body = $("glanceBody");
+  if (!body) return;
+  while (body.firstChild)
+    body.removeChild(body.firstChild);
+  for (const row of model.rows) {
+    if (row.key !== "biggest") {
+      body.appendChild(glanceRowEl(row));
+      continue;
+    }
+    const head = document.createElement("div");
+    head.className = "glTop";
+    const lab = document.createElement("span");
+    lab.className = "glLab";
+    lab.textContent = row.label;
+    head.appendChild(lab);
+    body.appendChild(head);
+    if (!row.items) {
+      const d = document.createElement("div");
+      d.className = "dim glDet";
+      d.textContent = "The file listing did not answer.";
+      body.appendChild(d);
+    } else if (!row.items.length) {
+      const d = document.createElement("div");
+      d.className = "dim glDet";
+      d.textContent = "No files in this workspace yet.";
+      body.appendChild(d);
+    }
+    for (const it of row.items || []) {
+      const el = document.createElement("div");
+      el.className = "glRow glBig";
+      const p = document.createElement("span");
+      p.textContent = it.path;
+      el.appendChild(p);
+      const s = document.createElement("span");
+      s.className = "glVal";
+      s.textContent = glFmtBytes(it.size);
+      el.appendChild(s);
+      el.onclick = () => {
+        hideTools(); openFile(it.path);
+      };
+      body.appendChild(el);
+    }
+  }
+}
+async function refreshGlance() {
+  const panel = $("toolsPanel");
+  if (!panel || panel.classList.contains("hidden"))
+    return;
+  const body = $("glanceBody");
+  if (!body) return;
+  const label = await refreshWsLabel();
+  if (wsRemote) {
+    while (body.firstChild)
+      body.removeChild(body.firstChild);
+    const d = document.createElement("div");
+    d.className = "dim";
+    d.textContent = "Workspace health is not " +
+      "available for SSH workspaces - these " +
+      "records live on this device.";
+    body.appendChild(d);
+    return;
+  }
+  const model = await glanceCompute(label);
+  glanceRender(model);
+}
+function glanceNoteLanded() { refreshGlance(); }
+function glanceMiniFor(c) {
+  let snap = null, live = false;
+  if (c.current && psLiveGlance) {
+    snap = psLiveGlance; live = true;
+  } else {
+    const m = psLoadMeta()[c.label];
+    snap = m && m.glance;
+  }
+  if (!snap) return "";
+  const line = glMiniLine(snap, Date.now());
+  if (!line) return "";
+  return line + (live ? "" : "  ·  as of " +
+    new Date(snap.at).toLocaleDateString());
+}
+/*@@GLANCE-GLUE-END@@*/
 
 /*@@ASTSEARCH@@*/
 /* v3.53.0 Structural (AST) search. The ast-grep
@@ -22016,7 +22533,12 @@ $("toolAbout").onclick = async () => {
 };
 
 /* ---------------- Tools pack ---------------- */
-$("toolsBtn").onclick = () => $("toolsPanel").classList.toggle("hidden");
+$("toolsBtn").onclick = () => {
+  $("toolsPanel").classList.toggle("hidden");
+  /* v3.71.0: opening the Tools panel loads the
+     health glance card at its top. */
+  refreshGlance();
+};
 $("toolsClose").onclick = () => $("toolsPanel").classList.add("hidden");
 function hideTools() { $("toolsPanel").classList.add("hidden"); }
 
@@ -25663,6 +26185,10 @@ async function tlRefresh() {
 }
 
 function tlNoteLanded() {
+  /* v3.71.0: the health glance rides the same
+     landing choke points (it self-guards on the
+     Tools panel being visible). */
+  glanceNoteLanded();
   if (!tlOpen) return;
   const panel = $("todoPanel");
   if (!panel || panel.classList.contains("hidden"))
@@ -29977,6 +30503,9 @@ function noteTestRun(d) {
   } catch (e) {}
   actRecord("test", { p: d.passed | 0,
     q: d.failed | 0 });
+  /* v3.71.0: a landed test run refreshes the
+     health glance if the Tools panel is open. */
+  glanceNoteLanded();
   const chip = $("testChip");
   if (!chip) return;
   if (d.failed) {
@@ -36364,7 +36893,11 @@ async function openDepHealth() {
       files.push({ file: f.path,
         text: d.content || "" });
     }
-    depRenderScan(box, depScanProject(files, snap));
+    const depScan = depScanProject(files, snap);
+    /* v3.71.0: the health glance reads this
+       session cache instead of rescanning. */
+    noteDepScan(depScan);
+    depRenderScan(box, depScan);
   } catch (e) {
     box.textContent = "";
     depHeadRow(box, "The scan could not run: " +
@@ -37039,6 +37572,9 @@ async function openShipCheck() {
       depScan = depScanProject(depFiles,
         await depLoadSnapshot());
     } catch (e) { depScan = null; }
+    /* v3.71.0: the ship check's scan also fills
+       the health glance's session cache. */
+    if (depScan) noteDepScan(depScan);
     let status = { repo: false }, remotes = [];
     try {
       const sr = await fetch("/api/git/status");

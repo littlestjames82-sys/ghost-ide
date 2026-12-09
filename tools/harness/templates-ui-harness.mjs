@@ -120,14 +120,14 @@ ck("TG census: no new routes - 220 desktop / 169 " +
      === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
      .length === 169);
-ck("TG train: version sources at 3.70.0 / 269, " +
+ck("TG train: version sources at 3.71.0 / 270, " +
    "permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.70.0"') &&
+   serverPy.includes('APP_VERSION = "3.71.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.70.0";') &&
+     'static final String VERSION = "3.71.0";') &&
    manifestXml.includes(
-     'android:versionName="3.70.0"') &&
-   manifestXml.includes('android:versionCode="269"') &&
+     'android:versionName="3.71.0"') &&
+   manifestXml.includes('android:versionCode="270"') &&
    count(manifestXml, "<uses-permission") === 8);
 
 /* ---------- (a) bundled set: parse + on-disk pin ---------- */

@@ -772,3 +772,9 @@ we know about, stated plainly - most are trade-offs, not surprises.
 - A failed fetch with a cached catalog shows the cached copy, labelled with its original fetch time plus a could-not-refresh note; the cache is per catalog URL, and changing the URL in the panel drops the old cache.
 - Installs are download-atomic, not write-atomic: every remote file is fetched and verified before the first write, but if a write itself fails mid-scaffold the files already written stay, and the panel says exactly which ones landed and that the folder is partially installed.
 - Remote template file paths are the pre-substitution paths (a python-lib-style template genuinely stores a folder named {{pkg}} in the repo; the app percent-encodes it for the fetch and substitutes at install). Sizes in the catalog are the raw served bytes, before substitution.
+
+## Workspace health glance (v3.71.0)
+- The tests row is a session record, not a project record: the test runner stores one result (ghostide.lastTests) for the whole app session, whichever project was open when it ran. The card labels it that way; a run from an earlier session shows as history under "Not run this session", never as this project's result.
+- The dependency row only fills after a dependency scan has actually run this session (the Dependency health panel or the ship-readiness check records its scan for the glance). The card never runs a scan just to fill itself, so on a fresh session the row reads "Not scanned" until one of those tools runs.
+- Switcher snapshots are only as fresh as the last time that project was the open workspace with its Tools glance computed; they are labelled with their as-of date and are never live values. A project never opened since v3.71 has no snapshot and shows no mini-glance line.
+- The glance covers the primary root only: extra roots (v3.62) are not included in the biggest-files, backup or TODO rows, matching those tools' own primary-only scope.

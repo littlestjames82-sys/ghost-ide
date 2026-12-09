@@ -287,11 +287,11 @@ ck("TRIPANE glue: paneDrag routes persistence + aria through the tri-pane hooks"
 
 /* ---------- version train ---------- */
 ck("TRIPANE train: versions on 3.64.0 / 259, permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.70.0"') &&
-   manifestXml.includes('android:versionCode="269"') &&
-   serverPy.includes('APP_VERSION = "3.70.0"') &&
+   manifestXml.includes('android:versionName="3.71.0"') &&
+   manifestXml.includes('android:versionCode="270"') &&
+   serverPy.includes('APP_VERSION = "3.71.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.70.0";') &&
+     'static final String VERSION = "3.71.0";') &&
    count(manifestXml, "uses-permission") === 8);
 
 console.log("TRIPANE (v3.44): " + passed + " passed, " +
