@@ -214,7 +214,7 @@ class VisionServerCase(unittest.TestCase):
     def test_vision_store_switch_launch_and_payload(self):
         port = self.start_server()
         st, health = callj(port, "GET", "/api/health")
-        self.assertEqual(health["version"], "3.63.0")
+        self.assertEqual(health["version"], "3.64.0")
 
         # Before seeding: the card exists, is a vision
         # card, is labelled unverified, shows the

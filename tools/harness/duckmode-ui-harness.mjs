@@ -1,4 +1,4 @@
-// v3.63.0 Rubber-duck voice mode.
+// v3.64.0 Rubber-duck voice mode.
 //
 // Static pins over the web sources + manifest, plus a
 // live drive of the extracted @@DUCKMODE@@ block (the
@@ -280,11 +280,11 @@ ck("DUCK html: toggle + bar + controls exist, and the " +
    html.includes('id="duckStatus"') &&
    html.split('id="duckToggle"')[1].split("</label>")[0]
      .includes("never writes code or touches files"));
-ck("DUCK train: manifest at 3.63.0 / 262, permissions " +
+ck("DUCK train: manifest at 3.64.0 / 263, permissions " +
    "still exactly 8 (no new permission for voice - " +
    "RECORD_AUDIO was already there)",
-   manifestXml.includes('android:versionName="3.63.0"') &&
-   manifestXml.includes('android:versionCode="262"') &&
+   manifestXml.includes('android:versionName="3.64.0"') &&
+   manifestXml.includes('android:versionCode="263"') &&
    (manifestXml.match(/<uses-permission /g) || [])
      .length === 8);
 ck("DUCK census: the raw-HTML census in main.js is " +

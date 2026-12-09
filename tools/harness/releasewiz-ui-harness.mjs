@@ -86,12 +86,12 @@ ck("RELEASEWIZ servers: annotated tag message + tag dates on both",
    ideServer.includes('"tag", "-a", name,') &&
    ideServer.includes('"-m", tmsg') &&
    ideServer.includes("creatordate:unix"));
-ck("RELEASEWIZ train: versions on 3.63.0 / 259, permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.63.0"') &&
+ck("RELEASEWIZ train: versions on 3.64.0 / 259, permissions still exactly 8",
+   serverPy.includes('APP_VERSION = "3.64.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.63.0";') &&
-   manifestXml.includes('android:versionName="3.63.0"') &&
-   manifestXml.includes('android:versionCode="262"') &&
+     'static final String VERSION = "3.64.0";') &&
+   manifestXml.includes('android:versionName="3.64.0"') &&
+   manifestXml.includes('android:versionCode="263"') &&
    (manifestXml.match(/uses-permission/g) || []).length === 8);
 
 /* ---------- live drive of the block ---------- */
