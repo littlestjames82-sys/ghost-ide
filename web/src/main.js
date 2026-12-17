@@ -687,7 +687,10 @@ const settings = Object.assign(
     battSaver: false, battSaverAuto: false,
     gestures: true, gestureTwo: "undo",
     gestureThree: "redo",
-    activityLog: true },
+    activityLog: true,
+    companionEnabled: false,
+    companionShareDiffs: false,
+    companionShareLogs: false },
   JSON.parse(localStorage.getItem("ghostide-settings") || "{}"));
 /*@@AUTOSAVE@@*/
 /* Autosave has ONE shape (v2.37 untangle): a mode
@@ -18235,7 +18238,10 @@ async function openApprovePanel() {
         try {
           const r = await postJson("/api/approve/decide",
             { id: it.id, decision: "deny" });
-          if (!r.error) done++;
+          if (!r.error) {
+            done++;
+            companionQueueResolved(it.id, "deny");
+          }
         } catch (e) { /* counted below */ }
       }
       box.textContent = "Denied " + done + " of " +
@@ -18344,6 +18350,7 @@ async function openApprovePanel() {
                   : "Approved and recorded. " + (r.output || ""))
               : "Denied and recorded. Nothing was executed.");
           if (!r.error) {
+            companionQueueResolved(it.id, dec);
             const note = document.createElement("div");
             note.className = "dim";
             note.textContent = "Reopen the Approve queue " +
@@ -18377,6 +18384,8 @@ async function openApprovePanel() {
                 : dec === "approve"
                   ? "recorded - " + (r.output || "")
                   : "denied, not executed")));
+            if (!r.error)
+              companionQueueResolved(it.id, dec);
           } catch (e) {
             lines.push(it.id + ": could not reach the server");
           }
@@ -28459,6 +28468,843 @@ function renderAgentTodos(todos, checkpoints) {
   }
   $("todoPanel").classList.remove("hidden");
 }
+/* ---------------- DevDen Companion Phase 1
+   (read-only) ----------------
+   The phone half of DevDen TV Companion: while the
+   user has Companion enabled in Settings -> PHONE,
+   the agent loop's lifecycle is mirrored as
+   protocol v1 events to IdeServer over loopback
+   (POST /api/companion/ingest, batches of
+   {events: [...]}). CompanionHub on the phone owns
+   the ring buffer and serves a paired DevDen
+   backend over the LAN; the TV only watches.
+   Phase 1 sends NO decision channel back: approval
+   requested/resolved ride as events only, and
+   approvals are always decided on this phone.
+   Sharing is explicit and layered: Companion off
+   (the default) emits nothing at all; diff bodies
+   and log lines ride only while their own
+   per-session toggles are on (both default off).
+   Emission is fire-and-forget through a bounded
+   queue: a dead server, a disabled hub, or a full
+   queue drops events, never blocks or breaks the
+   run. On desktop there is no companion route
+   (server.py deliberately has none - the census
+   stays 220), the status read fails, and the
+   Settings section says Companion is phone-only. */
+/*@@COMPANION@@*/
+const DC_PROTOCOL_VERSION = 1;
+const DC_INGEST_PATH = "/api/companion/ingest";
+const DC_STATUS_PATH = "/api/companion/status";
+const DC_CONTROL_PATH = "/api/companion/control";
+const DC_MAX_QUEUE = 200;
+const DC_BATCH_MAX = 50;
+const DC_HEARTBEAT_MS = 15000;
+const DC_MESSAGE_MAX = 280;
+const DC_SUMMARY_MAX = 280;
+const DC_EXACT_MAX = 2000;
+const DC_DIFF_LINES_MAX = 200;
+const DC_LOG_LINES_MAX = 20;
+/* Display expiry for the TV countdown only: the
+   inline phone approval has no timeout today and
+   the phone stays the authority, so an approval
+   past this instant is still decidable here. */
+const DC_APPROVAL_TTL_MS = 120000;
+const DC_EVENT_TYPES = ["session.started",
+  "task.updated", "tool.proposed", "tool.executed",
+  "approval.requested", "approval.resolved",
+  "file.changed", "build.result", "test.result",
+  "agent.message", "session.ended", "heartbeat"];
+function dcConfig(s) {
+  s = s || {};
+  return {
+    enabled: s.companionEnabled === true,
+    shareDiffs: s.companionShareDiffs === true,
+    shareLogs: s.companionShareLogs === true,
+  };
+}
+function dcCap(text, n) {
+  const t = String(text == null ? "" : text);
+  return t.length > n ? t.slice(0, n) : t;
+}
+/* Secret-shaped text never rides to the TV: bearer
+   tokens, credential assignments, URL passwords,
+   and the common API-key shapes are redacted
+   before any summary or exact-action string is
+   built. The hub strips secret-shaped KEYS again
+   on ingest; this is the value-level half. */
+function dcRedact(text) {
+  return String(text == null ? "" : text)
+    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/([a-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|authorization)[a-z0-9_-]*\s*[:=]\s*)(?!(?:Bearer\s+)?\[redacted\])\S+/gi,
+      "$1[redacted]")
+    .replace(/(\/\/[^/\s:@]+:)[^/\s@]+@/g, "$1[redacted]@")
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
+      "[redacted]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+      "[redacted]")
+    .replace(/\bsk-[A-Za-z0-9_-]{20,}\b/g, "[redacted]");
+}
+function dcClean(text, n) {
+  return dcCap(dcRedact(text).replace(/\s+/g, " ")
+    .trim(), n);
+}
+/* Pure SHA-256 (UTF-8 in, hex out) so the approval
+   actionHash - SHA-256 of "devden-companion-v1\n"
+   + exactAction, the protocol rule DevDen
+   validates - is computed synchronously with no
+   crypto.subtle availability question. The hub
+   recomputes it on ingest and never trusts the
+   wire value; this copy exists so the event
+   itself is protocol-valid. */
+function dcSha256Hex(text) {
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+    0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+    0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+    0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+    0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+  const bytes = [];
+  const s = String(text == null ? "" : text);
+  for (let i = 0; i < s.length; i++) {
+    let c = s.codePointAt(i);
+    if (c > 0xffff) i++;
+    if (c < 0x80) bytes.push(c);
+    else if (c < 0x800) {
+      bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    } else if (c < 0x10000) {
+      bytes.push(0xe0 | (c >> 12),
+        0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    } else {
+      bytes.push(0xf0 | (c >> 18),
+        0x80 | ((c >> 12) & 63),
+        0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+  }
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let i = 7; i >= 0; i--)
+    bytes.push(Math.floor(bitLen / Math.pow(2, i * 8))
+      & 0xff);
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85,
+    h2 = 0x3c6ef372, h3 = 0xa54ff53a,
+    h4 = 0x510e527f, h5 = 0x9b05688c,
+    h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  const w = new Array(64);
+  for (let off = 0; off < bytes.length; off += 64) {
+    for (let i = 0; i < 16; i++)
+      w[i] = (bytes[off + i * 4] << 24) |
+        (bytes[off + i * 4 + 1] << 16) |
+        (bytes[off + i * 4 + 2] << 8) |
+        bytes[off + i * 4 + 3];
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^
+        rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^
+        rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3,
+      e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^
+        rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + K[i] + w[i]) | 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^
+        rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0;
+      d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h0 = (h0 + a) | 0; h1 = (h1 + b) | 0;
+    h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+    h4 = (h4 + e) | 0; h5 = (h5 + f) | 0;
+    h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((x) => (x >>> 0).toString(16)
+      .padStart(8, "0")).join("");
+}
+function dcActionHash(exactAction) {
+  return dcSha256Hex("devden-companion-v1\n" +
+    String(exactAction == null ? "" : exactAction));
+}
+/* Risk is derived, never stored in GhostIDE today:
+   read-only actions are low; staged writes/edits
+   are medium (review-gated, not on disk); staged
+   deletes and destructive-looking commands are
+   high; other commands and MCP calls are medium
+   unless the tool name itself says delete,
+   publish, or deploy. Queued approvals keep the
+   queue's own hardcoded "high" at the call site. */
+function dcRiskForAction(act) {
+  const t = (act && act.type) || "";
+  if (t === "delete") return "high";
+  if (t === "run") {
+    const cmd = String(act.command || "");
+    return /\b(rm\s+-[a-z]*[rf]|git\s+push|npm\s+publish|cargo\s+publish|sudo\b|mkfs|dd\s+if=|drop\s+table|shutdown|reboot|curl[^|]*\|\s*(sh|bash)|wget[^|]*\|\s*(sh|bash)|chmod\s+-R|chown\s+-R)\b/i
+      .test(cmd) ? "high" : "medium";
+  }
+  if (t === "mcp")
+    return /delete|publish|deploy|destroy|remove/i
+      .test(String(act.tool || "")) ? "high" : "medium";
+  if (t === "write" || t === "edit" ||
+      t === "editbad") return "medium";
+  return "low";
+}
+function dcToolName(act) {
+  const t = (act && act.type) || "unknown";
+  if (t === "mcp")
+    return "mcp:" + dcCap(act.server || "?", 40) +
+      "." + dcCap(act.tool || "?", 60);
+  if (t === "eco") return "eco:" + dcCap(act.tool, 40);
+  if (t === "git") return "git:" + dcCap(act.what, 20);
+  return dcCap(t, 40);
+}
+/* Plain-language one-liner for the TV. File
+   contents and MCP arguments never ride in a
+   summary; a command does (it is the action the
+   user is being asked about), redacted + capped. */
+function dcToolSummary(act) {
+  const t = (act && act.type) || "";
+  const path = dcClean(act && act.path, 160);
+  switch (t) {
+    case "read": return "Read " + path;
+    case "search":
+      return "Search " + dcClean(act.query, 120);
+    case "semantic":
+      return "Semantic search " + dcClean(act.query, 120);
+    case "list":
+      return "List " + (path || "workspace files");
+    case "write": return "Stage write " + path;
+    case "edit": return "Stage edit " + path;
+    case "editbad": return "Edit " + path + " (no patch)";
+    case "run":
+      return "Run " + dcClean(act.command, 200);
+    case "delete": return "Stage delete " + path;
+    case "todo":
+      return "Plan: " + dcClean(act.text, 160);
+    case "stepdone":
+      return "Plan done: " + dcClean(act.text, 160);
+    case "check": return "Check staged files";
+    case "mcp":
+      return "MCP " + dcClean(act.server, 40) + "." +
+        dcClean(act.tool, 60);
+    case "explore":
+      return "Explore " + dcClean(act.question, 160);
+    case "note": return "Save agent note";
+    case "reverse": return "Inspect " + path;
+    case "eco": return "Run Ghost tool " +
+      dcClean(act.tool, 40);
+    case "git": return "Git " + dcClean(act.what, 20);
+    case "verify": return "Verify pipeline";
+    case "test":
+      return "Run tests" + (path ? " " + path : "");
+    case "context": return "Read repo map";
+    case "done": return "Finish task";
+    case "ask": return "Ask the user";
+    default: return dcClean(t || "action", 80);
+  }
+}
+/* The exact action string an approval is bound to:
+   the same text the phone prompt shows, so the
+   TV copy can never describe a different action
+   than the one being decided. */
+function dcExactAction(kind, act) {
+  if (kind === "run")
+    return dcCap(dcRedact(act && act.command),
+      DC_EXACT_MAX);
+  if (kind === "delete")
+    return dcCap("DELETE " + ((act && act.path) || ""),
+      DC_EXACT_MAX);
+  if (kind === "mcp") {
+    let args = "";
+    try {
+      args = JSON.stringify((act && act.args) || {})
+        .slice(0, 300);
+    } catch (e) { args = "{}"; }
+    return dcCap(dcRedact("MCP " +
+      ((act && act.server) || "?") + "." +
+      ((act && act.tool) || "?") + " " + args),
+      DC_EXACT_MAX);
+  }
+  return dcCap(dcRedact(dcToolSummary(act)),
+    DC_EXACT_MAX);
+}
+function dcApprovalPayload(o) {
+  const exact = dcCap(o.exactAction, DC_EXACT_MAX);
+  return {
+    approvalId: dcCap(o.approvalId, 128),
+    actionSummary: dcClean(o.actionSummary, 280),
+    exactAction: exact,
+    actionHash: dcActionHash(exact),
+    risk: ["low", "medium", "high"].includes(o.risk)
+      ? o.risk : "medium",
+    expiresAt: o.expiresAt,
+    queued: o.queued === true,
+    expiryIsDisplayOnly: true,
+  };
+}
+function dcEvent(sessionId, seq, ts, type, payload,
+                 extra) {
+  if (!DC_EVENT_TYPES.includes(type)) return null;
+  const ev = {
+    protocolVersion: DC_PROTOCOL_VERSION,
+    seq: seq, sessionId: dcCap(sessionId, 128),
+    ts: ts, type: type, payload: payload || {},
+  };
+  if (extra && extra.diff) ev.diff = extra.diff;
+  if (extra && extra.logLines &&
+      extra.logLines.length)
+    ev.logLines = extra.logLines;
+  return ev;
+}
+/* Bounded queue: pushing past the cap drops the
+   OLDEST event (the newest state is what a TV
+   catching up needs) and reports the drop so the
+   glue can count it honestly. */
+function dcQueuePush(queue, item, max) {
+  const q = queue.slice();
+  q.push(item);
+  let dropped = 0;
+  while (q.length > max) { q.shift(); dropped++; }
+  return { queue: q, dropped: dropped };
+}
+function dcOutcomeState(outcome) {
+  if (outcome === "done") return "done";
+  if (outcome === "failed" || outcome === "looping")
+    return "failed";
+  if (outcome === "asked") return "waiting";
+  return "idle";
+}
+/* Staged-diff accounting from the originals the
+   run already captured: common prefix/suffix
+   lines are context, the differing middle is the
+   change. Coarse (a moved block counts as delete
+   + add) but never invented, and bounded. */
+function dcDiff(original, staged, path) {
+  const oldLines = original == null ? []
+    : String(original).split("\n");
+  const newLines = staged == null ? []
+    : String(staged).split("\n");
+  /* LCS line diff for ordinary files; past the cap
+     the honest coarse form (whole middle counts as
+     delete + add) keeps this bounded on huge
+     staged files. */
+  let ops;
+  if (oldLines.length * newLines.length <= 360000) {
+    const dp = [];
+    for (let i = 0; i <= oldLines.length; i++)
+      dp.push(new Array(newLines.length + 1).fill(0));
+    for (let i = oldLines.length - 1; i >= 0; i--)
+      for (let j = newLines.length - 1; j >= 0; j--)
+        dp[i][j] = oldLines[i] === newLines[j]
+          ? dp[i + 1][j + 1] + 1
+          : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    ops = [];
+    let i = 0, j = 0;
+    while (i < oldLines.length &&
+           j < newLines.length) {
+      if (oldLines[i] === newLines[j]) {
+        ops.push([" ", oldLines[i]]); i++; j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push(["-", oldLines[i]]); i++;
+      } else {
+        ops.push(["+", newLines[j]]); j++;
+      }
+    }
+    while (i < oldLines.length)
+      ops.push(["-", oldLines[i++]]);
+    while (j < newLines.length)
+      ops.push(["+", newLines[j++]]);
+  } else {
+    ops = oldLines.map((l) => ["-", l])
+      .concat(newLines.map((l) => ["+", l]));
+  }
+  let additions = 0, deletions = 0;
+  for (const op of ops) {
+    if (op[0] === "+") additions++;
+    if (op[0] === "-") deletions++;
+  }
+  /* Hunks only: 3 context lines around each change,
+     so a late change in a long file still fits the
+     line cap instead of drowning in context. */
+  const keep = new Array(ops.length).fill(false);
+  ops.forEach((op, idx) => {
+    if (op[0] === " ") return;
+    for (let k = Math.max(0, idx - 3);
+         k <= Math.min(ops.length - 1, idx + 3); k++)
+      keep[k] = true;
+  });
+  const lines = ["@@ staged " + dcCap(path, 200) +
+    " (not saved yet) @@"];
+  let gap = false;
+  ops.forEach((op, idx) => {
+    if (!keep[idx]) { gap = true; return; }
+    if (gap && lines.length > 1) lines.push("...");
+    gap = false;
+    lines.push(op[0] + dcCap(op[1], 500));
+  });
+  return {
+    path: dcCap(path, 256),
+    additions: additions, deletions: deletions,
+    lines: lines.slice(0, DC_DIFF_LINES_MAX),
+    truncated: lines.length > DC_DIFF_LINES_MAX,
+  };
+}
+/* Build/test results are parsed from the exact
+   result text agentToolText produced, so the TV
+   number is the run's own number. Null when the
+   text is not that shape (an error line, say) -
+   the caller then emits tool.executed only. */
+function dcParseTestResult(text) {
+  const m = String(text || "").match(
+    /^Tests: (\d+) passed, (\d+) failed/);
+  if (!m) return null;
+  const passed = Number(m[1]), failed = Number(m[2]);
+  return {
+    ok: failed === 0,
+    summary: passed + " passed, " + failed + " failed",
+    counts: { passed: passed, failed: failed,
+      total: passed + failed },
+  };
+}
+function dcParseVerifyResult(text) {
+  const m = String(text || "").match(
+    /^Verify pipeline: evidence level ([^;]+); (\d+) checked, (\d+) problem\(s\); tests (\d+)\/(\d+) passed\./);
+  if (!m) return null;
+  const problems = Number(m[3]);
+  const passed = Number(m[4]), total = Number(m[5]);
+  return {
+    ok: problems === 0 && passed === total,
+    summary: "Verify " + dcClean(m[1], 40) + ": " +
+      m[2] + " checked, " + problems +
+      " problem(s), tests " + passed + "/" + total,
+    counts: { checked: Number(m[2]),
+      problems: problems, passed: passed,
+      failed: total - passed, total: total },
+  };
+}
+function dcLogLines(text) {
+  return String(text == null ? "" : text)
+    .split("\n").map((l) => dcCap(dcRedact(l), 500))
+    .filter((l) => l.trim().length)
+    .slice(-DC_LOG_LINES_MAX);
+}
+function dcStatusLine(st) {
+  if (!st) return "Companion status unavailable " +
+    "on this device (phone only).";
+  if (!st.enabled)
+    return "Companion is off. Nothing is shared.";
+  const devs = Array.isArray(st.devices)
+    ? st.devices.length : 0;
+  return "Companion is on (read-only). Pairing " +
+    "code " + (st.pairingCode || "-") +
+    (st.ips && st.ips.length
+      ? " - phone " + st.ips.join(", ") +
+        ":" + (st.port || 18763)
+      : " - no Wi-Fi address yet") +
+    " - " + devs + " paired device(s)" +
+    (st.bindError ? " - LAN bind failed: " +
+      dcClean(st.bindError, 120) : "") + ".";
+}
+try {
+  window.__ghostCompanion = {
+    DC_PROTOCOL_VERSION, DC_INGEST_PATH,
+    DC_STATUS_PATH, DC_CONTROL_PATH, DC_MAX_QUEUE,
+    DC_BATCH_MAX, DC_HEARTBEAT_MS, DC_MESSAGE_MAX,
+    DC_APPROVAL_TTL_MS, DC_EVENT_TYPES, dcConfig,
+    dcCap, dcRedact, dcClean, dcSha256Hex,
+    dcActionHash, dcRiskForAction, dcToolName,
+    dcToolSummary, dcExactAction, dcApprovalPayload,
+    dcEvent, dcQueuePush, dcOutcomeState, dcDiff,
+    dcParseTestResult, dcParseVerifyResult,
+    dcLogLines, dcStatusLine };
+} catch (e) {}
+/*@@COMPANION-END@@*/
+
+/* Companion glue: queue, flush, session lifecycle,
+   and the Settings -> PHONE controls. Every entry
+   point is wrapped so companion can never throw
+   into the agent loop or the settings panel. */
+const dcState = {
+  cfg: dcConfig(settings), available: null,
+  sessionId: "", task: "", repo: "", branch: "",
+  state: "idle", active: false, seq: 0,
+  queue: [], dropped: 0,
+  flushing: false, flushTimer: null,
+  heartbeatTimer: null, approvalSeq: 0,
+  retries: 0,
+};
+function companionSyncSettings() {
+  settings.companionEnabled = dcState.cfg.enabled;
+  settings.companionShareDiffs =
+    dcState.cfg.shareDiffs;
+  settings.companionShareLogs = dcState.cfg.shareLogs;
+  try { saveSettings(); } catch (e) {}
+}
+function companionScheduleFlush(immediate) {
+  if (dcState.flushTimer && !immediate) return;
+  if (dcState.flushTimer)
+    clearTimeout(dcState.flushTimer);
+  dcState.flushTimer = setTimeout(() => {
+    dcState.flushTimer = null;
+    companionFlush();
+  }, immediate ? 0 : 250);
+}
+function companionEmit(type, payload, extra) {
+  try {
+    if (!dcState.cfg.enabled) return false;
+    if (!dcState.sessionId &&
+        type !== "session.started") return false;
+    const ev = dcEvent(dcState.sessionId,
+      ++dcState.seq, new Date().toISOString(),
+      type, payload, extra);
+    if (!ev) return false;
+    const pushed = dcQueuePush(dcState.queue, ev,
+      DC_MAX_QUEUE);
+    dcState.queue = pushed.queue;
+    dcState.dropped += pushed.dropped;
+    companionScheduleFlush(
+      type === "approval.requested" ||
+      type === "session.started" ||
+      type === "session.ended");
+    return true;
+  } catch (e) { return false; }
+}
+async function companionFlush() {
+  if (dcState.flushing || !dcState.queue.length)
+    return;
+  dcState.flushing = true;
+  const batch = dcState.queue.slice(0, DC_BATCH_MAX);
+  dcState.queue = dcState.queue.slice(batch.length);
+  try {
+    const r = await fetch(DC_INGEST_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ events: batch }) });
+    if (r.ok) {
+      dcState.retries = 0;
+    } else if (r.status === 403) {
+      /* Hub disabled (or not loopback): consent is
+         gone, so nothing is buffered for later.
+         Drop the batch and the queue, reflect off. */
+      dcState.dropped += batch.length +
+        dcState.queue.length;
+      dcState.queue = [];
+      dcState.cfg.enabled = false;
+      companionSyncSettings();
+      companionRenderSettings();
+    } else {
+      dcState.dropped += batch.length;
+    }
+  } catch (e) {
+    /* One retry for a transient failure, then the
+       batch is dropped: fire-and-forget means the
+       run never waits on the TV path. */
+    if (dcState.retries < 1 && dcState.cfg.enabled) {
+      dcState.retries++;
+      dcState.queue = batch.concat(dcState.queue)
+        .slice(-DC_MAX_QUEUE);
+      companionScheduleFlush(false);
+    } else {
+      dcState.dropped += batch.length;
+    }
+  } finally {
+    dcState.flushing = false;
+    if (dcState.queue.length)
+      companionScheduleFlush(false);
+  }
+}
+function companionHeartbeatStart() {
+  companionHeartbeatStop();
+  dcState.heartbeatTimer = setInterval(() => {
+    companionEmit("heartbeat",
+      { state: dcState.state });
+  }, DC_HEARTBEAT_MS);
+}
+function companionHeartbeatStop() {
+  if (dcState.heartbeatTimer)
+    clearInterval(dcState.heartbeatTimer);
+  dcState.heartbeatTimer = null;
+}
+function companionSessionStarted(runId, task) {
+  try {
+    dcState.sessionId = dcCap(runId, 128);
+    dcState.task = dcClean(task, 280);
+    dcState.state = "running";
+    dcState.active = true;
+    dcState.seq = 0;
+    const branchEl = $("gitBranch");
+    dcState.branch = branchEl
+      ? dcClean(branchEl.textContent, 128) : "";
+    dcState.repo = dcClean(
+      (typeof primaryRootName === "function" &&
+        primaryRootName()) || historyScope ||
+        "workspace", 128);
+    companionEmit("session.started", {
+      repo: dcState.repo, branch: dcState.branch,
+      taskSummary: dcState.task,
+      sharing: { diffs: dcState.cfg.shareDiffs,
+        logs: dcState.cfg.shareLogs } });
+    companionEmit("task.updated", {
+      headline: dcState.task, state: "thinking" });
+    companionHeartbeatStart();
+    /* Repo/branch truth from git, restated as a
+       second session.started for the same session
+       when it lands (the hub updates in place). */
+    fetch("/api/git/status").then((r) => r.json())
+      .then((d) => {
+        if (!d || !d.repo) return;
+        const branch = dcClean(d.branch, 128);
+        if (branch && branch !== dcState.branch &&
+            dcState.active &&
+            dcState.sessionId === dcCap(runId, 128)) {
+          dcState.branch = branch;
+          companionEmit("session.started", {
+            repo: dcState.repo, branch: branch,
+            taskSummary: dcState.task,
+            sharing: { diffs: dcState.cfg.shareDiffs,
+              logs: dcState.cfg.shareLogs } });
+        }
+      }).catch(() => {});
+  } catch (e) { /* companion never breaks a run */ }
+}
+function companionTaskUpdated(headline, state) {
+  dcState.state = state;
+  companionEmit("task.updated", {
+    headline: dcClean(headline || dcState.task, 280),
+    state: state });
+}
+function companionToolProposed(act) {
+  companionEmit("tool.proposed", {
+    tool: dcToolName(act),
+    summary: dcToolSummary(act),
+    risk: dcRiskForAction(act) });
+}
+function companionToolExecuted(act, ok, t0, extra) {
+  companionEmit("tool.executed", {
+    tool: dcToolName(act),
+    summary: dcToolSummary(act),
+    ok: ok === true,
+    durationMs: Math.max(0, Date.now() - (t0 || Date.now())) },
+    extra);
+}
+function companionFileChanged(path, original, staged,
+                              kind) {
+  try {
+    if (original === undefined) {
+      /* Original skipped (large/binary): the file
+         changed, but no honest diff stat exists. */
+      companionEmit("file.changed", {
+        path: dcCap(path, 256), additions: 0,
+        deletions: 0, staged: true,
+        kind: kind || "staged",
+        diffUnavailable: true });
+      return;
+    }
+    const diff = dcDiff(original, staged, path);
+    companionEmit("file.changed", {
+      path: diff.path, additions: diff.additions,
+      deletions: diff.deletions, staged: true,
+      kind: kind || "staged" },
+      dcState.cfg.shareDiffs ? { diff: diff } : null);
+  } catch (e) { /* as above */ }
+}
+function companionApprovalRequested(kind, act,
+                                    queuedId) {
+  const approvalId = queuedId ||
+    ("cp-" + dcState.sessionId + "-" +
+     (++dcState.approvalSeq));
+  dcState.state = "waiting";
+  companionEmit("approval.requested",
+    dcApprovalPayload({
+      approvalId: approvalId,
+      actionSummary: dcToolSummary(act),
+      exactAction: dcExactAction(kind, act),
+      risk: queuedId ? "high"
+        : dcRiskForAction(act),
+      expiresAt: new Date(Date.now() +
+        DC_APPROVAL_TTL_MS).toISOString(),
+      queued: !!queuedId }));
+  return approvalId;
+}
+function companionApprovalResolved(approvalId,
+                                   decision) {
+  if (dcState.state === "waiting")
+    dcState.state = "running";
+  companionEmit("approval.resolved", {
+    approvalId: dcCap(approvalId, 128),
+    decision: decision === "approve"
+      ? "approve" : "deny",
+    resolvedBy: "phone" });
+}
+/* Queued decisions land in the Approve queue
+   panel, possibly after the run ended: the last
+   session id is retained so the resolved event
+   still clears the TV's pending approval. */
+function companionQueueResolved(id, decision) {
+  companionApprovalResolved(id, decision);
+}
+function companionMessage(text) {
+  companionEmit("agent.message",
+    { text: dcClean(text, DC_MESSAGE_MAX) });
+}
+function companionResult(kind, text, t0) {
+  const parsed = kind === "test"
+    ? dcParseTestResult(text)
+    : dcParseVerifyResult(text);
+  if (parsed)
+    companionEmit(kind === "test"
+      ? "test.result" : "build.result", parsed,
+      dcState.cfg.shareLogs
+        ? { logLines: dcLogLines(text) } : null);
+  return parsed;
+}
+function companionSessionEnded(outcome, summary) {
+  try {
+    const state = dcOutcomeState(outcome);
+    dcState.state = state;
+    dcState.active = false;
+    companionEmit("task.updated", {
+      headline: dcClean(summary || dcState.task, 280),
+      state: state });
+    companionEmit("session.ended", {
+      summary: dcClean(summary ||
+        ("Task " + outcome), 280),
+      outcome: dcCap(outcome, 40), state: state });
+    companionHeartbeatStop();
+    companionScheduleFlush(true);
+  } catch (e) { /* as above */ }
+}
+async function companionControl(body) {
+  const r = await fetch(DC_CONTROL_PATH, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body) });
+  if (!r.ok) throw new Error("control " + r.status);
+  return r.json();
+}
+function companionRenderSettings(st) {
+  try {
+    const on = $("setCompanion");
+    if (on) on.checked = dcState.cfg.enabled;
+    const diffs = $("setCompanionDiffs");
+    if (diffs) diffs.checked = dcState.cfg.shareDiffs;
+    const logs = $("setCompanionLogs");
+    if (logs) logs.checked = dcState.cfg.shareLogs;
+    const line = $("setCompanionStatus");
+    if (line && st !== undefined)
+      line.textContent = dcStatusLine(st);
+    const devs = $("setCompanionDevices");
+    if (devs && st && Array.isArray(st.devices))
+      devs.textContent = st.devices.length
+        ? st.devices.map((d) => d.deviceName +
+            " (" + d.deviceId + ")").join(", ")
+        : "No paired devices.";
+  } catch (e) { /* settings never break */ }
+}
+async function companionRefreshStatus() {
+  try {
+    const r = await fetch(DC_STATUS_PATH);
+    if (!r.ok) throw new Error("status " + r.status);
+    const st = await r.json();
+    dcState.available = true;
+    dcState.cfg = {
+      enabled: st.enabled === true,
+      shareDiffs: st.shareDiffs === true,
+      shareLogs: st.shareLogs === true };
+    companionSyncSettings();
+    companionRenderSettings(st);
+    return st;
+  } catch (e) {
+    dcState.available = false;
+    companionRenderSettings(null);
+    return null;
+  }
+}
+(function companionWireSettings() {
+  const on = $("setCompanion");
+  if (!on) return;
+  companionRenderSettings(undefined);
+  const apply = async (body, cfg) => {
+    try {
+      const st = await companionControl(body);
+      dcState.available = true;
+      dcState.cfg = {
+        enabled: st.enabled === true,
+        shareDiffs: st.shareDiffs === true,
+        shareLogs: st.shareLogs === true };
+      companionSyncSettings();
+      companionRenderSettings(st);
+      /* Turning Companion on mid-run: restate the
+         session so the hub has it whole (ingest
+         while disabled buffered nothing). */
+      if (body.enabled === true && dcState.sessionId &&
+          dcState.active) {
+        companionEmit("session.started", {
+          repo: dcState.repo, branch: dcState.branch,
+          taskSummary: dcState.task,
+          sharing: { diffs: dcState.cfg.shareDiffs,
+            logs: dcState.cfg.shareLogs } });
+        companionEmit("task.updated", {
+          headline: dcState.task,
+          state: dcState.state });
+        companionHeartbeatStart();
+      }
+      if (body.enabled === false) {
+        dcState.queue = [];
+        companionHeartbeatStop();
+      }
+    } catch (e) {
+      dcState.available = false;
+      dcState.cfg = cfg;
+      companionSyncSettings();
+      companionRenderSettings(null);
+    }
+  };
+  on.onchange = (e) => {
+    const next = Object.assign({}, dcState.cfg,
+      { enabled: e.target.checked });
+    apply({ enabled: e.target.checked }, next);
+  };
+  const diffs = $("setCompanionDiffs");
+  if (diffs) diffs.onchange = (e) => {
+    const next = Object.assign({}, dcState.cfg,
+      { shareDiffs: e.target.checked });
+    apply({ shareDiffs: e.target.checked }, next);
+  };
+  const logs = $("setCompanionLogs");
+  if (logs) logs.onchange = (e) => {
+    const next = Object.assign({}, dcState.cfg,
+      { shareLogs: e.target.checked });
+    apply({ shareLogs: e.target.checked }, next);
+  };
+  const regen = $("setCompanionRegen");
+  if (regen) regen.onclick = () =>
+    apply({ regenerateCode: true }, dcState.cfg);
+  const revoke = $("setCompanionRevoke");
+  if (revoke) revoke.onclick = () =>
+    apply({ revokeAll: true }, dcState.cfg);
+  companionRefreshStatus();
+})();
+/*@@COMPANION-GLUE-END@@*/
+
 function agentApproveRunUi(command) {
   return new Promise((resolve) => {
     const body = addMsg("SYSTEM",
@@ -29296,6 +30142,7 @@ async function runAgent(task, opts) {
      the user's chosen budget when they picked one,
      else the platform default (25 on the phone, 50 on
      the desktop), clamped to the historical 10..120. */
+  companionSessionStarted(runId, task);
   for (let step = stepOffset + 1; step <= stepCap;
        step++) {
     /* M2: the state through the previous step is the
@@ -29322,6 +30169,7 @@ async function runAgent(task, opts) {
     agentPillStep("🤖 step " + step + "/" + stepCap +
       " · " + task.slice(0, 40));
     addMsg("SYSTEM", "🤖 step " + step + "/" + stepCap);
+    companionTaskUpdated(task, "thinking");
     /* Cycle 6 I8: a meter line every ten steps. */
     if (step > 1 && step % 10 === 1)
       addMsg("SYSTEM", "📊 " + (step - 1) + " steps in, " +
@@ -29351,7 +30199,11 @@ async function runAgent(task, opts) {
       for (const a of batch)
         trail.push({ step: step, type: a.type,
           target: a.path || a.query || a.tool || "" });
+      for (const a of batch) companionToolProposed(a);
+      const cpBatchT0 = Date.now();
       const out = await runBatch(batch);
+      for (const a of batch)
+        companionToolExecuted(a, true, cpBatchT0);
       messages.push({ role: "user", content: "Batch results:\n" +
         out.slice(0, 16000) + "\nContinue with the next " +
         "action (or a batch of read-only actions)." });
@@ -29375,9 +30227,13 @@ async function runAgent(task, opts) {
       outcome = "looping";
       break;
     }
+    const cpT0 = Date.now();
+    companionToolProposed(act);
+    companionTaskUpdated(task, "running");
     if (act.type === "read") {
       const content = await readForAgent(act.path);
       addMsg("SYSTEM", "📖 READ " + act.path);
+      companionToolExecuted(act, content != null, cpT0);
       messages.push({ role: "user", content: content == null
         ? "READ failed: " + act.path + " does not exist yet. " +
           "You may create it with WRITE."
@@ -29388,6 +30244,7 @@ async function runAgent(task, opts) {
       const ms = (d.matches || []).slice(0, 20);
       addMsg("SYSTEM", "🔎 SEARCH " + act.query + " - " +
         ms.length + " match(es)");
+      companionToolExecuted(act, true, cpT0);
       messages.push({ role: "user", content: "Search results " +
         "for " + act.query + ":\n" + (ms.length
           ? ms.map((x) => x.path + ":" + x.line + " " + x.text)
@@ -29397,6 +30254,7 @@ async function runAgent(task, opts) {
       addMsg("SYSTEM", "✦ SEMANTIC " + act.query);
       messages.push({ role: "user",
         content: await semanticForAgent(act.query) });
+      companionToolExecuted(act, true, cpT0);
     } else if (act.type === "list") {
       const fr = await fetch("/api/files");
       const fd = await fr.json();
@@ -29406,6 +30264,7 @@ async function runAgent(task, opts) {
         p === act.path || p.startsWith(act.path + "/"));
       addMsg("SYSTEM", "🗂 LIST " + (act.path || "(all)") + " - " +
         names.length + " file(s)");
+      companionToolExecuted(act, true, cpT0);
       messages.push({ role: "user", content: "Files" +
         (act.path ? " under " + act.path : "") + ":\n" +
         names.slice(0, 120).join("\n") });
@@ -29415,6 +30274,9 @@ async function runAgent(task, opts) {
       deletions.delete(act.path);
       const note = await agentCheckOne(act.path, act.content);
       snapshot("WRITE " + act.path, step);
+      companionFileChanged(act.path,
+        runOriginals[act.path], act.content, "write");
+      companionToolExecuted(act, true, cpT0);
       addMsg("SYSTEM", "✏️ WRITE " + act.path +
         " (staged - not saved)\n" + note);
       messages.push({ role: "user", content: "Staged " +
@@ -29427,6 +30289,7 @@ async function runAgent(task, opts) {
       if (!r.ok) {
         addMsg("SYSTEM", "✏️ EDIT " + act.path + " failed: " +
           r.error);
+        companionToolExecuted(act, false, cpT0);
         messages.push({ role: "user", content: "EDIT failed " +
           "for " + act.path + ": " + r.error });
       } else {
@@ -29434,6 +30297,9 @@ async function runAgent(task, opts) {
         deletions.delete(act.path);
         const note = await agentCheckOne(act.path, r.content);
         snapshot("EDIT " + act.path, step);
+        companionFileChanged(act.path,
+          runOriginals[act.path], r.content, "edit");
+        companionToolExecuted(act, true, cpT0);
         addMsg("SYSTEM", "✏️ EDIT " + act.path +
           " (staged - not saved)\n" + note);
         messages.push({ role: "user", content: "Edit staged " +
@@ -29441,6 +30307,7 @@ async function runAgent(task, opts) {
           " Continue." });
       }
     } else if (act.type === "editbad") {
+      companionToolExecuted(act, false, cpT0);
       messages.push({ role: "user", content: "That EDIT for " +
         act.path + " had no usable patch. Send EDIT with two " +
         "fenced blocks (exact old text, then replacement), or " +
@@ -29452,6 +30319,7 @@ async function runAgent(task, opts) {
           { kind: "run", command: act.command,
             summary: "Agent task: " + task.slice(0, 200) });
         if (q.error) {
+          companionToolExecuted(act, false, cpT0);
           messages.push({ role: "user", content: "Queueing " +
             "that command failed: " + q.error +
             " Continue without it." });
@@ -29460,6 +30328,7 @@ async function runAgent(task, opts) {
             target: act.command, verdict: "queued" });
           addMsg("SYSTEM", "📥 RUN queued for approval (" +
             q.id + "): " + act.command);
+          companionApprovalRequested("run", act, q.id);
           messages.push({ role: "user", content: "That " +
             "command went to the Approve queue (" + q.id +
             ") and has NOT run. The user decides in Tools " +
@@ -29476,7 +30345,11 @@ async function runAgent(task, opts) {
            parks on the approval. */
         if (sup) await supApprovalBegin();
         if (pairRec) await pairSync("waiting-approval");
+        const cpRunApproval =
+          companionApprovalRequested("run", act);
         verdict = await agentApproveRunUi(act.command);
+        companionApprovalResolved(cpRunApproval,
+          verdict === "deny" ? "deny" : "approve");
         if (sup) supApprovalEnd();
         if (pairRec) pairSync("running");
       }
@@ -29488,6 +30361,7 @@ async function runAgent(task, opts) {
           : verdict === "all" ? "granted-all" : "granted" });
       if (verdict === "deny") {
         addMsg("SYSTEM", "⛔ RUN denied by you: " + act.command);
+        companionToolExecuted(act, false, cpT0);
         messages.push({ role: "user", content: "The user " +
           "denied that command. Do not retry it; find another " +
           "way or finish with DONE." });
@@ -29499,6 +30373,9 @@ async function runAgent(task, opts) {
         addMsg("SYSTEM", "▶ RUN " + act.command + " - exit " +
           (d.code != null ? d.code : "?") + "\n" +
           out.slice(-1200));
+        companionToolExecuted(act, d.code === 0, cpT0,
+          dcState.cfg.shareLogs
+            ? { logLines: dcLogLines(out) } : null);
         messages.push({ role: "user", content: "Command ran: " +
           act.command + "\nExit code: " + d.code +
           "\nOutput (tail):\n" + (out || "(no output)") });
@@ -29509,6 +30386,7 @@ async function runAgent(task, opts) {
           { kind: "delete", path: act.path,
             summary: "Agent task: " + task.slice(0, 200) });
         if (q.error) {
+          companionToolExecuted(act, false, cpT0);
           messages.push({ role: "user", content: "Queueing " +
             "that deletion failed: " + q.error +
             " Continue without it." });
@@ -29517,6 +30395,7 @@ async function runAgent(task, opts) {
             target: act.path, verdict: "queued" });
           addMsg("SYSTEM", "📥 DELETE queued for approval (" +
             q.id + "): " + act.path);
+          companionApprovalRequested("delete", act, q.id);
           messages.push({ role: "user", content: "Deletion " +
             "of " + act.path + " went to the Approve queue " +
             "(" + q.id + ") and has NOT happened. The user " +
@@ -29530,6 +30409,9 @@ async function runAgent(task, opts) {
       snapshot("DELETE " + act.path, step);
       addMsg("SYSTEM", "🗑 DELETE " + act.path +
         " (staged - not deleted yet)");
+      companionFileChanged(act.path,
+        runOriginals[act.path], null, "delete");
+      companionToolExecuted(act, true, cpT0);
       messages.push({ role: "user", content: "Deletion of " +
         act.path + " staged. It happens only if the user " +
         "approves it in review. Continue." });
@@ -29537,6 +30419,7 @@ async function runAgent(task, opts) {
       todos = addAgentTodo(todos, act.text);
       persist();
       renderAgentTodos(todos, checkpoints);
+      companionToolExecuted(act, true, cpT0);
       messages.push({ role: "user", content: "Plan item added. " +
         "Items now: " + todos.map((t, i) => (i + 1) + ". " +
         t.text).join(" | ") });
@@ -29544,6 +30427,7 @@ async function runAgent(task, opts) {
       todos = completeAgentTodo(todos, act.text);
       persist();
       renderAgentTodos(todos, checkpoints);
+      companionToolExecuted(act, true, cpT0);
       messages.push({ role: "user",
         content: "Plan item marked done. Continue." });
     } else if (act.type === "check") {
@@ -29553,6 +30437,7 @@ async function runAgent(task, opts) {
       lastBad = notes.filter((n) => n.includes("PROBLEM"));
       if (!notes.length) notes.push("nothing staged to check");
       addMsg("SYSTEM", "🔍 CHECK\n" + notes.join("\n"));
+      companionToolExecuted(act, !lastBad.length, cpT0);
       messages.push({ role: "user", content: "Check results:\n" +
         notes.join("\n") +
         "\nFix any problems with another WRITE or EDIT, or " +
@@ -29564,6 +30449,7 @@ async function runAgent(task, opts) {
          others (unless this task already has auto-approve
          for actions). */
       if (act.argsError) {
+        companionToolExecuted(act, false, cpT0);
         messages.push({ role: "user",
           content: await agentToolText(act) });
       } else if ((act._d8why = await mcpRunRefusal(act))) {
@@ -29577,6 +30463,7 @@ async function runAgent(task, opts) {
           verdict: "disabled" });
         addMsg("SYSTEM", "⛔ MCP call refused: " +
           act.server + "." + act.tool + " - " + why);
+        companionToolExecuted(act, false, cpT0);
         messages.push({ role: "user", content: "That MCP " +
           "call was refused: " + why + " Do not retry it; " +
           "find another way or finish with DONE." });
@@ -29589,6 +30476,8 @@ async function runAgent(task, opts) {
           target: act.server + "." + act.tool,
           verdict: "allowed" });
         const t = await agentToolText(act);
+        companionToolExecuted(act,
+          !t.includes("failed"), cpT0);
         messages.push({ role: "user",
           content: t + "\nContinue." });
       } else if (policy === "queue") {
@@ -29598,6 +30487,7 @@ async function runAgent(task, opts) {
               arguments: act.args || {} },
             summary: "Agent task: " + task.slice(0, 200) });
         if (q.error) {
+          companionToolExecuted(act, false, cpT0);
           messages.push({ role: "user", content: "Queueing " +
             "that MCP call failed: " + q.error +
             " Continue without it." });
@@ -29607,6 +30497,7 @@ async function runAgent(task, opts) {
             verdict: "queued" });
           addMsg("SYSTEM", "📥 MCP call queued for approval (" +
             q.id + "): " + act.server + "." + act.tool);
+          companionApprovalRequested("mcp", act, q.id);
           messages.push({ role: "user", content: "That MCP " +
             "call went to the Approve queue (" + q.id +
             ") and has NOT run. The user decides in Tools " +
@@ -29616,9 +30507,13 @@ async function runAgent(task, opts) {
       } else if (!runAllowAll) {
         if (sup) await supApprovalBegin();
         if (pairRec) await pairSync("waiting-approval");
+        const cpMcpApproval =
+          companionApprovalRequested("mcp", act);
         const verdict = await agentApproveRunUi("MCP " +
           act.server + "." + act.tool + " " +
           JSON.stringify(act.args || {}).slice(0, 300));
+        companionApprovalResolved(cpMcpApproval,
+          verdict === "deny" ? "deny" : "approve");
         if (sup) supApprovalEnd();
         if (pairRec) pairSync("running");
         if (verdict === "all") runAllowAll = true;
@@ -29630,11 +30525,14 @@ async function runAgent(task, opts) {
         if (verdict === "deny") {
           addMsg("SYSTEM", "⛔ MCP call denied by you: " +
             act.server + "." + act.tool);
+          companionToolExecuted(act, false, cpT0);
           messages.push({ role: "user", content: "The user " +
             "denied that MCP call. Do not retry it; find " +
             "another way or finish with DONE." });
         } else {
           const t = await agentToolText(act);
+          companionToolExecuted(act,
+            !t.includes("failed"), cpT0);
           messages.push({ role: "user",
             content: t + "\nContinue." });
         }
@@ -29643,6 +30541,8 @@ async function runAgent(task, opts) {
           target: act.server + "." + act.tool,
           verdict: "auto" });
         const t = await agentToolText(act);
+        companionToolExecuted(act,
+          !t.includes("failed"), cpT0);
         messages.push({ role: "user",
           content: t + "\nContinue." });
       }
@@ -29653,6 +30553,8 @@ async function runAgent(task, opts) {
       addMsg("SYSTEM", "🧭 EXPLORE " + act.question);
       const t = await runExplore(act.question);
       addMsg("SYSTEM", "🧭 " + t.slice(0, 300));
+      companionMessage(t);
+      companionToolExecuted(act, true, cpT0);
       messages.push({ role: "user", content: t +
         "\nContinue the main task." });
     } else if (act.type === "note") {
@@ -29661,6 +30563,7 @@ async function runAgent(task, opts) {
       addMsg("SYSTEM", "🗒 NOTE " + (ok
         ? "saved to your scratchpad"
         : "FAILED to save"));
+      companionToolExecuted(act, !!ok, cpT0);
       messages.push({ role: "user", content: ok
         ? "Note saved. It will be in your briefing on " +
           "future runs in this workspace. Continue."
@@ -29672,6 +30575,13 @@ async function runAgent(task, opts) {
         (act.tool ? " " + act.tool : "") +
         (act.what ? " " + act.what : ""));
       const t = await agentToolText(act);
+      const cpRes = (act.type === "verify" ||
+          act.type === "test")
+        ? companionResult(act.type, t, cpT0) : null;
+      companionToolExecuted(act,
+        cpRes ? cpRes.ok : !t.includes("failed"), cpT0,
+        !cpRes && dcState.cfg.shareLogs
+          ? { logLines: dcLogLines(t) } : null);
       messages.push({ role: "user", content: t + "\nContinue." });
     } else if (act.type === "done") {
       /* Cycle 6 I1: the self-repair gate - DONE with
@@ -29680,13 +30590,18 @@ async function runAgent(task, opts) {
       if (await doneGate()) {
         outcome = "done";
         summary = act.summary;
+        companionMessage(summary);
+        companionToolExecuted(act, true, cpT0);
         break;
       }
     } else if (act.type === "ask") {
       addMsg("GHOST", "❓ " + act.question);
       outcome = "asked";
+      companionMessage(act.question);
+      companionToolExecuted(act, true, cpT0);
       break;
     } else {
+      companionToolExecuted(act, false, cpT0);
       nudges++;
       if (nudges > 1) {
         addMsg("SYSTEM", "Agent stopped: two replies in a row " +
@@ -29754,6 +30669,7 @@ async function runAgent(task, opts) {
   }
   const liveRec = sup ? sup.rec
     : (pairRec && pairRec.rec) || null;
+  companionSessionEnded(outcome, summary);
   postRunRecord({ id: runId, mode: "act", task,
     planPath: opts.planPath || null,
     startedAt: runStartedAt,
