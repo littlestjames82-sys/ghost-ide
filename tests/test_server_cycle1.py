@@ -153,7 +153,7 @@ class ServerCase(unittest.TestCase):
             "GHOST_IDE_WORKSPACE": str(ws1),
             "GHOST_IDE_UPDATE_URL": "file://" + str(feed)})
         st, health = call(port, "GET", "/api/health")
-        self.assertEqual(health["version"], "3.72.0")
+        self.assertEqual(health["version"], "3.73.0")
         self.assertTrue(health["trusted"])  # startup = trusted
         self.assertFalse(health["portable"])
 
