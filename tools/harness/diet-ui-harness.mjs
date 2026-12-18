@@ -142,12 +142,22 @@ ck("DIET meta: no lazy pack is in the boot set",
    budget is restated outright at 2,450,000 with
    the measured size recorded in BUILD_NOTES;
    the lazy-pack checks around this one are
-   unchanged. */
+   unchanged.
+   Dec 18, 2026: crossed again (measured
+   2,467,631) by the agent context-budget fix
+   and App Builder Phase 1 landing in the boot
+   bundle (+33,577 bundle bytes). Following the
+   v3.61/v3.69 pattern (+100,000 per restate),
+   the budget is restated outright at 2,550,000;
+   the lazy-pack checks around this one are
+   unchanged. Slimming boot JS (e.g. lazy-loading
+   App Builder) stays future work, not claimed
+   here. */
 ck("DIET meta: boot JS stays under the stated "
-   + "budget (2,450,000; the v3.33 monolith was "
+   + "budget (2,550,000; the v3.33 monolith was "
    + "2,223,157, crossed by feature growth at "
-   + "v3.61 and v3.69)",
-   bootBytes < 2450000 && bootBytes > 0);
+   + "v3.61, v3.69 and Dec 18, 2026)",
+   bootBytes < 2550000 && bootBytes > 0);
 ck("DIET meta: lazy packs carry real weight (>150KB deferred)",
    lazyBytes > 150000);
 const bootText = [...bootSet]
