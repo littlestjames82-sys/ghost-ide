@@ -25169,14 +25169,22 @@ $("toolCheckAll").onclick = async () => {
 
 /* ---------------- Roadmap G2: repo map ---------------- */
 let repoMapOnce = false;
-let repoMapCache = { at: 0, text: "" };
-async function getRepoMap() {
-  if (Date.now() - repoMapCache.at < 60000 && repoMapCache.text)
+let repoMapCache = { at: 0, text: "", budget: 0 };
+/* budget is chars on both servers (server.py _repo_map,
+   IdeServer.buildRepoMap; Java clamps 1000..20000).
+   The cache keys on it so a phone-sized map and a
+   desktop map never serve each other's callers. */
+async function getRepoMap(budgetChars) {
+  const budget = budgetChars || 6000;
+  if (Date.now() - repoMapCache.at < 60000 &&
+      repoMapCache.text &&
+      repoMapCache.budget === budget)
     return repoMapCache.text;
-  const r = await fetch("/api/repomap?budget=6000");
+  const r = await fetch("/api/repomap?budget=" + budget);
   const d = await r.json();
   if (d.error) throw new Error(d.error);
-  repoMapCache = { at: Date.now(), text: d.map || "" };
+  repoMapCache = { at: Date.now(), text: d.map || "",
+    budget };
   return repoMapCache.text;
 }
 
@@ -25761,6 +25769,111 @@ function compactAgentMessages(messages, summary, limit) {
       summary + " Continue with one action, or a batch of " +
       "read-only actions." }], tail);
 }
+
+/*@@AGENTCTX@@*/
+/* Agent context budget (2026-12-18): chat sends were
+   fitted to the active model's window, agent sends were
+   not - on the phone (4096 tokens) the briefing alone
+   (rules + 6000-char repo map + 8000-char memory) plus
+   one 12000-char READ overflowed the window before
+   compaction (56000 chars) ever fired. Caps are chars;
+   tokens are estimated at chars/4, the same estimate
+   msEstTokens uses for chat fitting. Desktop
+   (ctx >= 8192) keeps today's caps exactly, including
+   no hard prompt fit (promptChars 0 = unbounded, the
+   historical behaviour). Phone (4096) reserves ~1024
+   output tokens and hard-fits every agent send to
+   ~11000 chars (~2750 est. tokens). Windows between
+   the anchors interpolate; below 4096 caps scale down
+   with floors so a tiny model still gets a briefing. */
+const AGENT_CTX_TRUNC_MARK =
+  "\n(truncated to fit the context window)";
+function agentCtxBudget(ctxTokens) {
+  const ctx = Number(ctxTokens) || 8192;
+  const desk = { mapChars: 6000, memChars: 8000,
+    readChars: 12000, batchChars: 16000,
+    compactChars: 56000, promptChars: 0,
+    maxOutTokens: 2048 };
+  const phone = { mapChars: 1600, memChars: 1500,
+    readChars: 4000, batchChars: 5000,
+    compactChars: 10000, promptChars: 11000,
+    maxOutTokens: 1024 };
+  if (ctx >= 8192) return desk;
+  if (ctx === 4096) return phone;
+  const out = {};
+  if (ctx > 4096) {
+    const t = (ctx - 4096) / 4096;
+    for (const k of Object.keys(phone))
+      out[k] = Math.round(phone[k] +
+        (desk[k] - phone[k]) * t);
+    /* Any window under desktop gets a hard fit. */
+    out.promptChars = Math.round(
+      (ctx - out.maxOutTokens) * 4 * 0.9);
+    return out;
+  }
+  const t = Math.max(0.4, ctx / 4096);
+  for (const k of Object.keys(phone))
+    out[k] = Math.max(400, Math.round(phone[k] * t));
+  out.maxOutTokens = Math.max(256,
+    Math.round(phone.maxOutTokens * t));
+  return out;
+}
+/* Cut text to cap chars, saying so when cut - the model
+   must never believe it saw a whole file it did not. */
+function agentCtxCut(text, cap) {
+  const str = String(text == null ? "" : text);
+  if (!cap || str.length <= cap) return str;
+  return str.slice(0, cap) + AGENT_CTX_TRUNC_MARK;
+}
+function agentCtxTotal(messages) {
+  let total = 0;
+  for (const m of messages)
+    total += (m && m.content ? m.content.length : 0);
+  return total;
+}
+/* Hard-fit a send copy to cap chars. The system briefing
+   and task (first two) and the newest message are never
+   dropped; oldest middle steps drop first, then the
+   longest remaining content truncates under the marker.
+   The live history array is never mutated - fitted
+   messages are fresh objects. cap 0 = no fit (desktop). */
+function fitAgentMessages(messages, cap) {
+  if (!cap || !Array.isArray(messages) ||
+      agentCtxTotal(messages) <= cap) return messages;
+  let out = messages.map((m) =>
+    ({ role: m.role, content: m.content || "" }));
+  let dropped = 0;
+  while (agentCtxTotal(out) > cap && out.length > 3) {
+    out.splice(2, 1);
+    dropped++;
+  }
+  if (dropped)
+    out.splice(2, 0, { role: "user", content:
+      "(earlier steps were dropped to fit the " +
+      "context window; the briefing, task and latest " +
+      "result are intact)" });
+  while (agentCtxTotal(out) > cap) {
+    /* Truncate the longest content that is not the
+       system briefing; the briefing goes last. */
+    let idx = -1, len = 0;
+    for (let i = 1; i < out.length; i++)
+      if (out[i].content.length > len) {
+        len = out[i].content.length; idx = i;
+      }
+    if (idx < 0 || len <= AGENT_CTX_TRUNC_MARK.length) {
+      idx = 0; len = out[0].content.length;
+      if (len <= AGENT_CTX_TRUNC_MARK.length) break;
+    }
+    const excess = agentCtxTotal(out) - cap;
+    const keep = Math.max(0, len - excess -
+      AGENT_CTX_TRUNC_MARK.length);
+    out[idx] = { role: out[idx].role,
+      content: out[idx].content.slice(0, keep) +
+        AGENT_CTX_TRUNC_MARK };
+  }
+  return out;
+}
+/*@@AGENTCTX-END@@*/
 function buildDiskCheckpoint(task, originals, deletedOriginals) {
   return { kind: "ghostide-checkpoint", version: 1,
     created: new Date().toISOString(),
@@ -25776,6 +25889,8 @@ function checkpointFileName(date) {
 }
 /*@@AGENT2-END@@*/
 window.__ghostParseAgent2 = parseAgent2Action;
+window.__ghostAgentCtx = { agentCtxBudget,
+  fitAgentMessages, agentCtxCut };
 window.__ghostApplyEdit = applyEditPatch;
 
 /* ---------------- Agent trust layer (Desktop Cycle 2, D2):
@@ -29361,6 +29476,9 @@ async function runAgent(task, opts) {
   agentStop = false;
   agentPause = false;
   agentPillShow("🤖 " + task.slice(0, 60));
+  /* Context budget for this run, from the active
+     model's real window (4096 phone / 8192 desktop). */
+  const ctxB = agentCtxBudget(activeModelCtxTokens());
   const trail = [];
   const agentT0 = Date.now();
   const staged = new Map(Object.entries(opts.staged || {}));
@@ -29506,7 +29624,8 @@ async function runAgent(task, opts) {
         ? "READ failed: " + a.path + " does not exist yet. " +
           "You may create it with WRITE."
         : "Content of " + a.path + ":\n```\n" +
-          c.slice(0, 8000) + "\n```";
+          agentCtxCut(c, Math.min(8000, ctxB.readChars)) +
+          "\n```";
     }
     if (a.type === "search") {
       const d = await postJson("/api/search",
@@ -29589,7 +29708,9 @@ async function runAgent(task, opts) {
       if (agentStop) return "(explore stopped)";
       let reply = "";
       try {
-        reply = await collectChat(msgs, 1024);
+        reply = await collectChat(
+          fitAgentMessages(msgs, ctxB.promptChars),
+          Math.min(1024, ctxB.maxOutTokens));
       } catch (e) {
         return "(explore failed: model call error)";
       }
@@ -29600,7 +29721,8 @@ async function runAgent(task, opts) {
       if (batch.length > 1) {
         const out = await runBatch(batch);
         msgs.push({ role: "user", content: "Batch results:\n" +
-          out.slice(0, 12000) + "\nContinue or finish " +
+          agentCtxCut(out, Math.min(12000, ctxB.batchChars)) +
+          "\nContinue or finish " +
           "with DONE <summary>." });
         continue;
       }
@@ -29613,7 +29735,8 @@ async function runAgent(task, opts) {
         msgs.push({ role: "user", content: c == null
           ? "READ failed: " + a.path + " does not exist."
           : "Content of " + a.path + ":\n```\n" +
-            c.slice(0, 8000) + "\n```" });
+            agentCtxCut(c, Math.min(8000, ctxB.readChars)) +
+            "\n```" });
       } else if (a.type === "search") {
         const d = await postJson("/api/search",
           { query: a.query });
@@ -29690,7 +29813,8 @@ async function runAgent(task, opts) {
       savedAt: Date.now() });
   }
   let mapText = "";
-  try { mapText = await getRepoMap(); } catch (e) { /* optional */ }
+  try { mapText = await getRepoMap(ctxB.mapChars); }
+  catch (e) { /* optional */ }
   /* Agent memory (v2.43): prime the run with GhostRecall's
      project memory for this task plus the local error memory
      (past errors and the fixes that cleared them). */
@@ -29863,7 +29987,7 @@ async function runAgent(task, opts) {
     { role: "system", content: BEHAVIOR.systemPrompt + "\n\n" +
       AGENT_RULES + (mapText ? "\n\n" + mapText : "") +
       (memText ? "\n\nProject memory for this task:\n" +
-        memText.slice(0, 8000) : "") +
+        memText.slice(0, ctxB.memChars) : "") +
       (opts.plan ? "\n\nApproved plan:\n" + opts.plan : "") +
       /* Cycle 6 I6: state the run's real budget when
          it moves off the built-in default. Mobile
@@ -30180,8 +30304,11 @@ async function runAgent(task, opts) {
     try {
       const compacted = compactAgentMessages(messages,
         agentStateSummary(Object.fromEntries(staged),
-          [...deletions], todos, lastBad));
-      reply = await collectChat(compacted, 2048);
+          [...deletions], todos, lastBad),
+        ctxB.compactChars);
+      reply = await collectChat(
+        fitAgentMessages(compacted, ctxB.promptChars),
+        ctxB.maxOutTokens);
     } catch (e) {
       addMsg("SYSTEM", "Agent: model call failed: " + e);
       outcome = "failed";
@@ -30205,7 +30332,8 @@ async function runAgent(task, opts) {
       for (const a of batch)
         companionToolExecuted(a, true, cpBatchT0);
       messages.push({ role: "user", content: "Batch results:\n" +
-        out.slice(0, 16000) + "\nContinue with the next " +
+        agentCtxCut(out, ctxB.batchChars) +
+        "\nContinue with the next " +
         "action (or a batch of read-only actions)." });
       continue;
     }
@@ -30238,7 +30366,7 @@ async function runAgent(task, opts) {
         ? "READ failed: " + act.path + " does not exist yet. " +
           "You may create it with WRITE."
         : "Content of " + act.path + ":\n```\n" +
-          content.slice(0, 12000) + "\n```" });
+          agentCtxCut(content, ctxB.readChars) + "\n```" });
     } else if (act.type === "search") {
       const d = await postJson("/api/search", { query: act.query });
       const ms = (d.matches || []).slice(0, 20);
@@ -30823,8 +30951,10 @@ async function runPlan(task) {
   const oldSend = sendBtn.onclick;
   sendBtn.textContent = "■ Stop planning";
   sendBtn.onclick = () => { agentStop = true; };
+  const ctxB = agentCtxBudget(activeModelCtxTokens());
   let mapText = "";
-  try { mapText = await getRepoMap(); } catch (e) { /* optional */ }
+  try { mapText = await getRepoMap(ctxB.mapChars); }
+  catch (e) { /* optional */ }
   const messages = [
     { role: "system", content: BEHAVIOR.systemPrompt + "\n\n" +
       AGENT_PLAN_RULES + (mapText ? "\n\n" + mapText : "") },
@@ -30854,7 +30984,9 @@ async function runPlan(task) {
       AGENT_PLAN_MAX_STEPS);
     let reply = "";
     try {
-      reply = await collectChat(messages, 2048);
+      reply = await collectChat(
+        fitAgentMessages(messages, ctxB.promptChars),
+        ctxB.maxOutTokens);
     } catch (e) {
       addMsg("SYSTEM", "Plan: model call failed: " + e);
       outcome = "failed";
@@ -30879,7 +31011,8 @@ async function runPlan(task) {
           parts.push(c == null
             ? "READ failed: " + a.path + " does not exist."
             : "Content of " + a.path + ":\n```\n" +
-              c.slice(0, 8000) + "\n```");
+              agentCtxCut(c,
+                Math.min(8000, ctxB.readChars)) + "\n```");
         } else if (a.type === "search") {
           const d = await postJson("/api/search",
             { query: a.query });
@@ -30909,7 +31042,8 @@ async function runPlan(task) {
       agentTodosSave(todos);
       renderAgentTodos(todos, []);
       messages.push({ role: "user", content: "Batch results:\n" +
-        parts.join("\n\n").slice(0, 16000) + "\nContinue." });
+        agentCtxCut(parts.join("\n\n"), ctxB.batchChars) +
+        "\nContinue." });
       continue;
     }
     const act = parseAgentActionFull(reply);
@@ -30929,7 +31063,7 @@ async function runPlan(task) {
       messages.push({ role: "user", content: content == null
         ? "READ failed: " + act.path + " does not exist."
         : "Content of " + act.path + ":\n```\n" +
-          content.slice(0, 12000) + "\n```" });
+          agentCtxCut(content, ctxB.readChars) + "\n```" });
     } else if (act.type === "search") {
       const d = await postJson("/api/search", { query: act.query });
       const ms = (d.matches || []).slice(0, 20);
@@ -32089,6 +32223,7 @@ async function runFixLoop() {
   }
   agentRunning = true;
   agentStop = false;
+  const ctxB = agentCtxBudget(activeModelCtxTokens());
   const fixT0 = Date.now();
   const sendBtn = $("chatSend");
   const oldSend = sendBtn.onclick;
@@ -32146,7 +32281,9 @@ async function runFixLoop() {
       if (agentStop) break;
       let reply = "";
       try {
-        reply = await collectChat(messages, 2048);
+        reply = await collectChat(
+          fitAgentMessages(messages, ctxB.promptChars),
+          ctxB.maxOutTokens);
       } catch (e) {
         note("Round " + round + ": model call failed: " + e);
         break;
@@ -32158,7 +32295,8 @@ async function runFixLoop() {
         messages.push({ role: "user", content: content == null
           ? "READ failed: " + act.path + " does not exist."
           : "Content of " + act.path + ":\n```\n" +
-            content.slice(0, 12000) + "\n```" });
+            agentCtxCut(content, ctxB.readChars) +
+            "\n```" });
       } else if (act.type === "write") {
         if (!roundStart.has(act.path)) {
           const cur = await readRound(act.path);
