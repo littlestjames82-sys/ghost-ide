@@ -137,9 +137,10 @@ ck("bloated briefing still fits",
   bf[1].content === "Task: x");
 
 /* ---- static wiring pins ---- */
-ck("runAgent/plan/fix compute ctxB from active model",
+ck("runAgent/plan/fix/appbuilder compute ctxB from " +
+  "active model",
   (src.match(/agentCtxBudget\(activeModelCtxTokens\(\)\)/g)
-    || []).length === 3);
+    || []).length === 4);
 ck("agent sends hard-fit before collectChat",
   (src.match(/fitAgentMessages\(/g) || []).length >= 5);
 ck("compaction takes the budget limit",

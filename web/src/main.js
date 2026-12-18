@@ -20025,6 +20025,7 @@ const I18N = {
   toolDebug: { en: "Debug this file", es: "Depurar este archivo" },
   toolFix: { en: "Fix my tests (AI)", es: "Reparar mis pruebas (IA)" },
   toolTemplates: { en: "New project from template", es: "Nuevo proyecto desde plantilla" },
+  toolAppBuilder: { en: "🏗 Build an app (AI)", es: "🏗 Crear una app (IA)" },
   toolPair: { en: "Pair mode", es: "Modo en pareja" },
   toolSync: { en: "LAN sync", es: "Sincronización LAN" },
   toolDepHealth: { en: "Dependency health", es: "Salud de dependencias" },
@@ -24471,6 +24472,7 @@ const COMMANDS = [
   { title: "Debug this file", run: () => $("toolDebug").click() },
   { title: "Fix my tests (AI)", run: () => $("toolFix").click() },
   { title: "New project from template", run: () => $("toolTemplates").click() },
+  { title: "Build an app (AI)", run: () => $("toolAppBuilder").click() },
   { title: "Pair mode", run: () => $("toolPair").click() },
   { title: "LAN sync", run: () => $("toolSync").click() },
   { title: "Dependency health", run: () => $("toolDepHealth").click() },
@@ -31360,6 +31362,13 @@ async function openAgentReview(review) {
             ". Fix them.");
       }
     } catch (e) { /* verify stays available manually */ }
+    /* App Builder: optional post-apply hook (preview
+       launch + build-state close-out). Failure here
+       never un-applies anything. */
+    if (review.onApplied) {
+      try { await review.onApplied(n); }
+      catch (e) { /* hook is best-effort */ }
+    }
     /* D2: the post-run review - what actually landed,
        with per-file and per-hunk keep/undo against the
        run checkpoint. */
@@ -44703,6 +44712,889 @@ async function createFromTemplate(t) {
     + "chat box - edit it or just press Send.");
 }
 $("toolTemplates").onclick = openTemplates;
+
+/*@@APPBUILD@@*/
+/* App Builder Phase 1 (2026-12-18): a deterministic
+   orchestrator builds a full PWA app around a small
+   on-device model. The model proposes a blueprint once
+   (JSON, validated deterministically, approved once by
+   the user), template machinery scaffolds boilerplate at
+   zero model calls, then the model fills one small
+   module per call with only that file's spec slice +
+   dependency contracts. Everything stages; nothing is
+   applied until the whole-app staged review. State
+   persists at every file boundary so an interrupted
+   build resumes without regenerating finished files.
+   This block is pure (no DOM, no fetch): generate /
+   check / scaffold / approve / persist are injected,
+   the tgSubstitute fetch-injection pattern, so the
+   harness drives a full build with a scripted fake
+   model. Caps ride the agent context budget: phone
+   prompt hard-fit 11000 chars, output 1024 tokens;
+   a file prompt targets <=3300 chars so a repair
+   round (file <=4000 + error) still fits. */
+const AB_FILE_CAP = 12;
+const AB_MODULE_CAP = 4000;
+const AB_PROMPT_CAP = 3300;
+const AB_REPAIR_CAP = 3;
+const AB_SPEC_PATH = ".ghostide/app-spec.json";
+const AB_STATE_PATH = ".ghostide/app-build.json";
+function abCut(s, cap) {
+  const str = String(s == null ? "" : s);
+  return str.length <= cap ? str : str.slice(0, cap);
+}
+function abHash(str) {
+  let h = 5381;
+  const s = String(str || "");
+  for (let i = 0; i < s.length; i++)
+    h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return ("0000000" + h.toString(16)).slice(-8);
+}
+function abStable(v) {
+  if (Array.isArray(v))
+    return "[" + v.map(abStable).join(",") + "]";
+  if (v && typeof v === "object")
+    return "{" + Object.keys(v).sort().map((k) =>
+      JSON.stringify(k) + ":" + abStable(v[k]))
+      .join(",") + "}";
+  return JSON.stringify(v);
+}
+function abSpecHash(spec) { return abHash(abStable(spec)); }
+function abSafePath(p) {
+  if (typeof p !== "string" || !p || p.length > 120)
+    return false;
+  if (p.startsWith("/") || p.includes("\\") ||
+      /^[a-zA-Z]:/.test(p)) return false;
+  if (!/^[A-Za-z0-9._/-]+$/.test(p)) return false;
+  const parts = p.split("/");
+  if (parts.some((x) => !x || x === "." || x === ".."))
+    return false;
+  return /\.[A-Za-z0-9]+$/.test(p);
+}
+function abTopoOrder(files) {
+  const byPath = new Map();
+  for (const f of files || []) byPath.set(f.path, f);
+  const done = new Set(), order = [];
+  let progress = true;
+  while (order.length < byPath.size && progress) {
+    progress = false;
+    for (const f of files || []) {
+      if (done.has(f.path)) continue;
+      const deps = (f.dependsOn || [])
+        .filter((d) => byPath.has(d));
+      if (deps.every((d) => done.has(d))) {
+        done.add(f.path);
+        order.push(f);
+        progress = true;
+      }
+    }
+  }
+  return order.length === byPath.size ? order : null;
+}
+function abValidateSpec(spec, opts) {
+  const o = opts || {};
+  const templates = o.templates || ["pwa-starter"];
+  const cap = o.fileCap || AB_FILE_CAP;
+  const errors = [];
+  const bad = (m) => errors.push(m);
+  if (!spec || typeof spec !== "object")
+    return { ok: false, errors: ["spec is not an object"] };
+  if (spec.kind !== "ghostide-app-spec")
+    bad("kind must be ghostide-app-spec");
+  if (spec.version !== 1) bad("version must be 1");
+  if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(spec.name || ""))
+    bad("name must be lowercase letters, numbers, dashes");
+  if (!templates.includes(spec.template))
+    bad("template must be one of: " + templates.join(", "));
+  if (!spec.summary || String(spec.summary).length < 10)
+    bad("summary is missing or too short");
+  if (!Array.isArray(spec.screens) ||
+      spec.screens.length < 1 || spec.screens.length > 6)
+    bad("screens must list 1-6 screens");
+  else for (const s of spec.screens)
+    if (!s || !s.id || !s.title || !s.purpose)
+      bad("every screen needs id, title, purpose");
+  if (!Array.isArray(spec.dataModel))
+    bad("dataModel must be a list (possibly empty)");
+  else for (const d of spec.dataModel)
+    if (!d || !d.name || !Array.isArray(d.fields) ||
+        !d.storage)
+      bad("every data model needs name, fields, storage");
+  if (!Array.isArray(spec.files) ||
+      spec.files.length < 1)
+    bad("files must list at least one file");
+  else {
+    if (spec.files.length > cap)
+      bad("files exceeds the " + cap + "-file cap (" +
+        spec.files.length + " declared) - split the app, " +
+        "not the cap");
+    const seen = new Set();
+    for (const f of spec.files) {
+      if (!f || !abSafePath(f.path)) {
+        bad("unsafe or invalid file path: " +
+          (f && f.path));
+        continue;
+      }
+      if (seen.has(f.path))
+        bad("duplicate file path: " + f.path);
+      seen.add(f.path);
+      if (!f.role || String(f.role).length < 3)
+        bad(f.path + ": role is missing");
+      if (!f.contract ||
+          String(f.contract).length < 10)
+        bad(f.path + ": contract is missing or too " +
+          "short - state exactly what it exports/provides");
+      else if ((String(f.contract)
+          .match(/[A-Za-z_$][\w$]*\s*\(/g) || [])
+          .length > 6)
+        bad(f.path + ": contract implies more than 6 " +
+          "functions - split this file into two modules");
+      if (!f.acceptance ||
+          String(f.acceptance).length < 5)
+        bad(f.path + ": acceptance check is missing");
+      if (!Array.isArray(f.dependsOn))
+        bad(f.path + ": dependsOn must be a list");
+    }
+    for (const f of spec.files) {
+      if (!f || !Array.isArray(f.dependsOn)) continue;
+      for (const d of f.dependsOn) {
+        if (d === f.path)
+          bad(f.path + ": depends on itself");
+        else if (!seen.has(d))
+          bad(f.path + ": dependsOn names undeclared " +
+            "file " + d);
+      }
+    }
+    if (!errors.length && !abTopoOrder(spec.files))
+      bad("dependency graph has a cycle");
+  }
+  if (!Array.isArray(spec.acceptance) ||
+      !spec.acceptance.length)
+    bad("acceptance must list at least one whole-app check");
+  return { ok: errors.length === 0, errors };
+}
+function abExtractFence(reply) {
+  const text = String(reply || "");
+  const open = text.match(/```[A-Za-z0-9_-]*\n/);
+  if (!open) {
+    const raw = text.trim();
+    return { content: raw ? raw + "\n" : "",
+      closed: !!raw, fenced: false };
+  }
+  const rest = text.slice(open.index + open[0].length);
+  const close = rest.indexOf("\n```");
+  if (close < 0)
+    return { content: rest, closed: false, fenced: true };
+  let content = rest.slice(0, close + 1);
+  if (!content.endsWith("\n")) content += "\n";
+  return { content, closed: true, fenced: true };
+}
+function abExtractJson(reply) {
+  const text = String(reply || "");
+  const fenced = abExtractFence(text);
+  const candidates = [fenced.content, text];
+  const a = text.indexOf("{"), b = text.lastIndexOf("}");
+  if (a >= 0 && b > a) candidates.push(text.slice(a, b + 1));
+  for (const c of candidates) {
+    try { return JSON.parse(c); } catch (e) { /* next */ }
+  }
+  return null;
+}
+const AB_RULES = "You are Ghost App Builder. Reply with " +
+  "exactly ONE fenced code block containing the complete " +
+  "file, and nothing else - no explanation before or " +
+  "after. The file must be at most 3500 characters, " +
+  "work offline, use no external libraries, fonts, or " +
+  "CDN links, and provide exactly what its contract " +
+  "states - no more, no less. Plain, robust code over " +
+  "clever code.";
+function abBlueprintMessages(idea) {
+  const system = "You are Ghost App Builder. Turn an app " +
+    "idea into a blueprint JSON for a small offline PWA. " +
+    "Reply with exactly ONE fenced json block, nothing " +
+    "else. Shape: {\"kind\":\"ghostide-app-spec\"," +
+    "\"version\":1,\"name\":\"kebab-case-name\"," +
+    "\"template\":\"pwa-starter\",\"summary\":\"one " +
+    "sentence\",\"screens\":[{\"id\":\"main\",\"title\":" +
+    "\"Main\",\"purpose\":\"...\"}],\"dataModel\":[{\"name\":" +
+    "\"Item\",\"fields\":[{\"name\":\"id\",\"type\":" +
+    "\"string\"}],\"storage\":\"localStorage key " +
+    "items.v1\"}],\"files\":[{\"path\":\"index.html\"," +
+    "\"role\":\"page shell\",\"contract\":\"provides " +
+    "#app-list and loads js/app.js as a module\"," +
+    "\"dependsOn\":[],\"acceptance\":\"every id JS " +
+    "queries exists here\"}],\"acceptance\":[\"index.html " +
+    "loads the app module\"]}. Rules: at most " +
+    AB_FILE_CAP + " files; every file small enough to " +
+    "write in one reply (under 3500 characters); split " +
+    "logic into modules (data layer, rendering, wiring); " +
+    "index.html, style.css and js/app.js are required; " +
+    "do not declare manifest.json or sw.js (the template " +
+    "provides them); dependsOn names only declared " +
+    "files and must be acyclic; contracts state exact " +
+    "exports and DOM ids; offline only, localStorage " +
+    "for data, no external resources.";
+  return [
+    { role: "system", content: system },
+    { role: "user", content: "APPBUILD BLUEPRINT\n" +
+      "App idea: " + abCut(idea, 600) },
+  ];
+}
+function abBlueprintRepairMessages(idea, raw, errors) {
+  return [
+    { role: "system", content: "You are Ghost App " +
+      "Builder. Fix the blueprint JSON so every listed " +
+      "problem is resolved. Reply with exactly ONE " +
+      "fenced json block, nothing else." },
+    { role: "user", content: "APPBUILD BLUEPRINT REPAIR\n" +
+      "App idea: " + abCut(idea, 400) +
+      "\nProblems:\n- " + errors.join("\n- ") +
+      "\nYour previous blueprint:\n" + abCut(raw, 3500) },
+  ];
+}
+function abFileMessages(spec, file) {
+  const byPath = new Map((spec.files || [])
+    .map((f) => [f.path, f]));
+  const depContracts = (file.dependsOn || [])
+    .map((d) => byPath.get(d)).filter(Boolean)
+    .map((d) => d.path + ": " + d.contract).join("\n");
+  const dependents = (spec.files || [])
+    .filter((f) => (f.dependsOn || [])
+      .includes(file.path))
+    .map((f) => f.path + " expects: " + f.contract)
+    .join("\n");
+  const data = (spec.dataModel || [])
+    .filter((d) => (file.contract + " " + file.role)
+      .includes(d.name) || (spec.dataModel || [])
+      .length <= 2)
+    .map((d) => d.name + " {" + (d.fields || [])
+      .map((x) => x.name + ": " + x.type).join(", ") +
+      "} stored in " + d.storage).join("\n");
+  const entry = "App: " + spec.name + " - " +
+    abCut(spec.summary, 200) +
+    "\nFile: " + file.path +
+    "\nRole: " + abCut(file.role, 150) +
+    "\nContract: " + abCut(file.contract, 350) +
+    "\nAcceptance: " + abCut(file.acceptance, 200);
+  let user = "APPBUILD FILE " + file.path + "\n" +
+    [entry,
+     depContracts ? "Dependency contracts (already " +
+       "written, signatures only):\n" +
+       abCut(depContracts, 750) : "",
+     data ? "Data model:\n" + abCut(data, 450) : "",
+     dependents ? "Files that will use this one:\n" +
+       abCut(dependents, 350) : ""]
+      .filter(Boolean).join("\n");
+  /* Hard arithmetic: rules + user never exceed the
+     file-prompt cap, whatever the spec contains. */
+  const room = AB_PROMPT_CAP - AB_RULES.length;
+  if (user.length > room) user = abCut(user, room);
+  return [
+    { role: "system", content: AB_RULES },
+    { role: "user", content: user },
+  ];
+}
+function abRepairMessages(spec, file, content, error) {
+  return [
+    { role: "system", content: AB_RULES },
+    { role: "user", content: "APPBUILD REPAIR " +
+      file.path + "\nApp: " + spec.name +
+      "\nContract: " + abCut(file.contract, 350) +
+      "\nThis file failed its check: " +
+      abCut(error, 300) +
+      "\nFix only what the check names. Reply with the " +
+      "complete corrected file in one fenced block.\n" +
+      "```\n" + abCut(content, AB_MODULE_CAP) + "```" },
+  ];
+}
+function abContinuationMessages(spec, file, tail) {
+  return [
+    { role: "system", content: AB_RULES },
+    { role: "user", content: "APPBUILD CONTINUE " +
+      file.path + "\nContract: " +
+      abCut(file.contract, 300) +
+      "\nThe file was cut off. It ends with exactly:\n" +
+      "```\n" + abCut(tail, 500) + "```\n" +
+      "Reply with one fenced block containing ONLY the " +
+      "continuation from that exact point, completing " +
+      "the file. Do not repeat any of the tail." },
+  ];
+}
+function abRenderBlueprint(spec) {
+  const lines = [
+    "🏗 App blueprint: " + spec.name,
+    spec.summary,
+    "",
+    "Screens: " + (spec.screens || [])
+      .map((s) => s.title + " (" + s.purpose + ")")
+      .join("; "),
+  ];
+  if ((spec.dataModel || []).length)
+    lines.push("Data: " + spec.dataModel.map((d) =>
+      d.name + " in " + d.storage).join("; "));
+  lines.push("", "Files (" + spec.files.length +
+    ", generated one at a time, staged for your " +
+    "review - nothing applied until you approve " +
+    "the whole app):");
+  for (const f of abTopoOrder(spec.files) || spec.files)
+    lines.push("- " + f.path + " — " + f.role +
+      "\n  contract: " + f.contract +
+      ((f.dependsOn || []).length
+        ? "\n  depends on: " + f.dependsOn.join(", ")
+        : ""));
+  lines.push("", "Acceptance: " +
+    (spec.acceptance || []).join("; "));
+  return lines.join("\n");
+}
+function abResolveRef(fromPath, ref) {
+  const clean = String(ref || "").split("#")[0]
+    .split("?")[0];
+  if (!clean) return "";
+  const dir = fromPath.includes("/")
+    ? fromPath.slice(0, fromPath.lastIndexOf("/"))
+    : "";
+  const parts = (dir ? dir.split("/") : [])
+    .concat(clean.split("/"));
+  const out = [];
+  for (const p of parts) {
+    if (!p || p === ".") continue;
+    if (p === "..") out.pop();
+    else out.push(p);
+  }
+  return out.join("/");
+}
+function abSmokeCheck(files, spec) {
+  const problems = [];
+  const has = (p) => Object.prototype
+    .hasOwnProperty.call(files, p);
+  if (!has("index.html"))
+    problems.push({ file: "index.html",
+      message: "index.html is missing" });
+  const ids = new Set();
+  for (const [p, c] of Object.entries(files))
+    if (/\.html?$/i.test(p))
+      for (const m of String(c)
+          .matchAll(/\bid\s*=\s*"([^"]+)"/g))
+        ids.add(m[1]);
+  const external =
+    /^(https?:)?\/\/|^data:|^mailto:|^tel:|^#|^\{\{/;
+  for (const [p, c] of Object.entries(files)) {
+    const text = String(c);
+    const refs = [];
+    if (/\.html?$/i.test(p))
+      for (const m of text
+          .matchAll(/\b(?:src|href)\s*=\s*"([^"]+)"/g))
+        refs.push(m[1]);
+    if (/\.(m?js)$/i.test(p)) {
+      for (const m of text.matchAll(
+          /\bfrom\s+"([^"]+)"|\bimport\s+"([^"]+)"/g))
+        refs.push(m[1] || m[2]);
+      for (const m of text.matchAll(
+          /getElementById\(\s*"([^"]+)"\s*\)/g))
+        if (ids.size && !ids.has(m[1]))
+          problems.push({ file: p,
+            message: "queries DOM id #" + m[1] +
+              " which no HTML file provides" });
+      for (const m of text.matchAll(
+          /querySelector(?:All)?\(\s*"#([A-Za-z][\w-]*)"/g))
+        if (ids.size && !ids.has(m[1]))
+          problems.push({ file: p,
+            message: "queries DOM id #" + m[1] +
+              " which no HTML file provides" });
+    }
+    if (/\.css$/i.test(p))
+      for (const m of text
+          .matchAll(/url\(\s*"?([^")]+)"?\s*\)/g))
+        refs.push(m[1]);
+    for (const ref of refs) {
+      if (!ref || external.test(ref)) continue;
+      const target = abResolveRef(p, ref);
+      if (target && !has(target))
+        problems.push({ file: p,
+          message: "references " + ref +
+            " which does not exist in the app" });
+    }
+  }
+  if (has("manifest.json")) {
+    try {
+      const man = JSON.parse(files["manifest.json"]);
+      if (!man.name && !man.short_name)
+        problems.push({ file: "manifest.json",
+          message: "manifest names no app" });
+      for (const icon of man.icons || [])
+        if (icon && icon.src &&
+            !external.test(icon.src) &&
+            !has(abResolveRef("manifest.json", icon.src)))
+          problems.push({ file: "manifest.json",
+            message: "manifest icon " + icon.src +
+              " does not exist" });
+    } catch (e) {
+      problems.push({ file: "manifest.json",
+        message: "manifest.json does not parse" });
+    }
+  }
+  return problems;
+}
+function abNewState(spec) {
+  const files = {};
+  for (const f of spec.files)
+    files[f.path] = { status: "pending", repairs: 0 };
+  return { kind: "ghostide-app-build", version: 1,
+    specHash: abSpecHash(spec), name: spec.name,
+    template: spec.template,
+    status: "awaiting-approval", approved: false,
+    scaffoldDone: false, scaffold: {}, staged: {},
+    files, smokeRepairs: 0 };
+}
+async function abBlueprint(deps, idea) {
+  const templates = deps.templates || ["pwa-starter"];
+  let raw = await deps.generate(
+    abBlueprintMessages(idea));
+  let spec = abExtractJson(raw);
+  let v = abValidateSpec(spec, { templates });
+  if (v.ok) return { ok: true, spec, calls: 1 };
+  raw = await deps.generate(abBlueprintRepairMessages(
+    idea, raw, v.errors));
+  spec = abExtractJson(raw);
+  v = abValidateSpec(spec, { templates });
+  if (v.ok) return { ok: true, spec, calls: 2 };
+  return { ok: false, spec, errors: v.errors, calls: 2 };
+}
+async function abGenerateFile(deps, spec, file,
+    messages) {
+  let reply = await deps.generate(messages);
+  let got = abExtractFence(reply);
+  let content = got.content;
+  let cont = 0;
+  while (!got.closed && cont < 2) {
+    cont++;
+    reply = await deps.generate(
+      abContinuationMessages(spec, file,
+        content.slice(-500)));
+    got = abExtractFence(reply);
+    content += got.content;
+  }
+  return content;
+}
+async function abBuild(deps) {
+  const spec = deps.spec;
+  const log = deps.log || (() => {});
+  const persist = deps.persist || (async () => {});
+  const repairCap = deps.repairCap == null
+    ? AB_REPAIR_CAP : deps.repairCap;
+  const v = abValidateSpec(spec,
+    { templates: deps.templates || ["pwa-starter"] });
+  if (!v.ok)
+    return { status: "invalid", errors: v.errors };
+  let state = deps.state || abNewState(spec);
+  if (state.specHash !== abSpecHash(spec))
+    return { status: "refused", state,
+      error: "saved build state belongs to a " +
+        "different blueprint (hash mismatch) - " +
+        "resume refused, nothing regenerated" };
+  if (!state.approved) {
+    state.status = "awaiting-approval";
+    await persist(state);
+    const yes = await deps.approve(spec);
+    if (!yes) {
+      state.status = "rejected";
+      await persist(state);
+      return { status: "rejected", state };
+    }
+    state.approved = true;
+  }
+  if (!state.scaffoldDone) {
+    state.status = "scaffolding";
+    await persist(state);
+    const sc = await deps.scaffold(spec);
+    if (!sc || sc.error) {
+      state.status = "failed";
+      await persist(state);
+      return { status: "failed", state,
+        error: (sc && sc.error) || "scaffold failed" };
+    }
+    state.scaffold = sc.files || {};
+    for (const [p, c] of Object.entries(state.scaffold))
+      if (!(p in state.staged)) state.staged[p] = c;
+    state.scaffoldDone = true;
+    await persist(state);
+    log("🏗 Scaffold staged from " + spec.template +
+      " (" + Object.keys(state.scaffold).length +
+      " template file(s), zero model calls).");
+  }
+  const order = abTopoOrder(spec.files);
+  for (const file of order) {
+    const rec = state.files[file.path] ||
+      (state.files[file.path] =
+        { status: "pending", repairs: 0 });
+    if ((rec.status === "staged" ||
+         rec.status === "applied") &&
+        typeof state.staged[file.path] === "string")
+      continue;
+    state.status = "generating";
+    rec.status = "generating";
+    await persist(state);
+    log("🏗 Generating " + file.path + " (" +
+      (order.indexOf(file) + 1) + "/" + order.length +
+      ")…");
+    let content = await abGenerateFile(deps, spec,
+      file, abFileMessages(spec, file));
+    let problem = "";
+    for (;;) {
+      if (!content.trim())
+        problem = "the model returned an empty file";
+      else if (content.length > AB_MODULE_CAP)
+        problem = "file is " + content.length +
+          " chars, over the " + AB_MODULE_CAP +
+          "-char module cap - shorten it";
+      else {
+        const chk = await deps.check(file.path, content);
+        problem = chk && chk.ok === false
+          ? (chk.message || "check failed") : "";
+      }
+      if (!problem) break;
+      if (rec.repairs >= repairCap) {
+        rec.status = "failed";
+        state.status = "paused";
+        await persist(state);
+        return { status: "failed", state,
+          file: file.path, error: problem,
+          staged: state.staged };
+      }
+      rec.repairs++;
+      log("🛠 " + file.path + " failed its check (" +
+        problem + ") - repair " + rec.repairs + "/" +
+        repairCap + ".");
+      content = await abGenerateFile(deps, spec, file,
+        abRepairMessages(spec, file, content, problem));
+      await persist(state);
+    }
+    state.staged[file.path] = content;
+    rec.status = "staged";
+    await persist(state);
+  }
+  /* Assembly smoke checks over scaffold + generated,
+     with bounded targeted repair of the named file. */
+  let problems = abSmokeCheck(state.staged, spec);
+  while (problems.length &&
+      state.smokeRepairs < AB_REPAIR_CAP) {
+    const target = problems.find((p) =>
+      spec.files.some((f) => f.path === p.file));
+    if (!target) break;
+    const file = spec.files
+      .find((f) => f.path === target.file);
+    state.smokeRepairs++;
+    log("🔍 Smoke check: " + target.file + " " +
+      target.message + " - targeted repair " +
+      state.smokeRepairs + "/" + AB_REPAIR_CAP + ".");
+    const content = await abGenerateFile(deps, spec,
+      file, abRepairMessages(spec, file,
+        state.staged[file.path] || "",
+        "smoke check: " + target.message));
+    const chk = await deps.check(file.path, content);
+    if (chk && chk.ok === false) break;
+    state.staged[file.path] = content;
+    await persist(state);
+    problems = abSmokeCheck(state.staged, spec);
+  }
+  state.status = problems.length
+    ? "smoke-failed" : "reviewing";
+  await persist(state);
+  return { status: state.status, state,
+    staged: state.staged, problems };
+}
+if (typeof window !== "undefined")
+  window.__ghostAppBuild = { AB_FILE_CAP,
+    AB_MODULE_CAP, AB_PROMPT_CAP, AB_SPEC_PATH,
+    AB_STATE_PATH, abValidateSpec, abTopoOrder,
+    abExtractFence, abExtractJson, abFileMessages,
+    abRenderBlueprint, abSmokeCheck, abNewState,
+    abSpecHash, abBlueprint, abBuild };
+/*@@APPBUILD-END@@*/
+
+/* ---------------- App Builder wiring ----------------
+   Entry: Tools -> Build an app (AI). Blueprint approval
+   mirrors plan mode (chat message + approve/reject
+   row); the whole app stages into the existing staged
+   review; apply runs the existing post-apply VERIFY,
+   then preview starts on the app entry. Scaffold files
+   stage too (stage-all-then-review): the template
+   install confirm/refusal behaviour is preserved as a
+   target-clash refusal before scaffolding, and no app
+   file touches disk before the review apply. Spec and
+   build state are the only direct writes, like plan
+   files and agent notes. */
+let abRunning = false;
+async function abReadJson(path) {
+  try {
+    const r = await fetch("/api/file?path=" +
+      encodeURIComponent(path));
+    const d = await r.json();
+    if (d.error || !d.content) return null;
+    return JSON.parse(d.content);
+  } catch (e) { return null; }
+}
+async function abWriteJson(path, obj) {
+  const d = await postJson("/api/file",
+    { path, content: JSON.stringify(obj, null, 2) });
+  return !d.error;
+}
+function abDeps() {
+  const ctxB = agentCtxBudget(activeModelCtxTokens());
+  return {
+    templates: TEMPLATES.map((t) => t.id),
+    generate: (messages) => collectChat(
+      fitAgentMessages(messages, ctxB.promptChars),
+      ctxB.maxOutTokens),
+    check: async (path, content) => {
+      try {
+        const d = await postJson("/api/check-content",
+          { path, content });
+        if (d.ok === false)
+          return { ok: false, message: (d.message || "") +
+            (d.line ? " (line " + d.line + ")" : "") };
+        return { ok: true };
+      } catch (e) { return { ok: true }; }
+    },
+    scaffold: async (spec) => {
+      const clash = await tgCheckTarget(spec.name);
+      if (clash) return { error: clash };
+      const t = TEMPLATES.find((x) => x.id ===
+        spec.template);
+      if (!t)
+        return { error: "template not bundled: " +
+          spec.template };
+      const entry = tgEntryFromLegacy(t);
+      const contents = {};
+      for (const [p, c] of t.files) contents[p] = c;
+      const vars = tgVarsFor(spec.name,
+        new Date().toISOString().slice(0, 10));
+      const plan = tgScaffoldPlan(entry, contents, vars);
+      if (!plan.ok) return { error: plan.error };
+      const files = {};
+      for (const f of plan.files) files[f.path] = f.content;
+      return { files };
+    },
+    persist: (state) => abWriteJson(AB_STATE_PATH, state),
+    log: (m) => addMsg("SYSTEM", m),
+  };
+}
+async function abRunBuild(spec, state) {
+  if (abRunning || agentRunning) {
+    addMsg("SYSTEM", "A build or agent task is " +
+      "already running.");
+    return;
+  }
+  abRunning = true;
+  agentRunning = true;
+  agentPillShow("🏗 Building " + spec.name);
+  let result = null;
+  try {
+    result = await abBuild(Object.assign(abDeps(), {
+      spec, state,
+      approve: async () => true,
+    }));
+  } catch (e) {
+    addMsg("SYSTEM", "🏗 Build stopped: " + e +
+      " State is saved - reopen Build an app to resume.");
+  }
+  abRunning = false;
+  agentRunning = false;
+  agentPillHide();
+  if (!result) return;
+  if (result.status === "failed") {
+    const body = addMsg("SYSTEM", "🏗 Build paused at " +
+      (result.file || "scaffold") + ": " +
+      (result.error || "unknown error") +
+      "\nFinished files are staged and saved. Resume " +
+      "retries only the unfinished files.");
+    const row = document.createElement("div");
+    row.className = "optRow";
+    const btn = document.createElement("button");
+    btn.textContent = "▶ Resume building " + spec.name;
+    btn.onclick = () => {
+      row.remove();
+      abRunBuild(spec, result.state);
+    };
+    row.appendChild(btn);
+    body.appendChild(row);
+    return;
+  }
+  if (result.status !== "reviewing" &&
+      result.status !== "smoke-failed") {
+    addMsg("SYSTEM", "🏗 Build ended: " + result.status +
+      (result.error ? " - " + result.error : ""));
+    return;
+  }
+  if (result.problems && result.problems.length)
+    addMsg("SYSTEM", "🔍 Smoke checks still flag " +
+      result.problems.length + " problem(s): " +
+      result.problems.map((p) => p.file + " " +
+        p.message).join("; ") +
+      ". The app is staged for review anyway - " +
+      "nothing is applied until you approve it.");
+  else
+    addMsg("SYSTEM", "🏗 " + spec.name + " built and " +
+      "smoke-checked. Review every file, then apply.");
+  const staged = new Map();
+  for (const [p, c] of Object.entries(result.staged))
+    staged.set(spec.name + "/" + p, c);
+  openAgentReview({
+    staged, deletions: new Set(), checkpoints: [],
+    todos: [], task: "App Builder: " + spec.name,
+    onApplied: async () => {
+      result.state.status = "done";
+      for (const k of Object.keys(result.state.files))
+        result.state.files[k].status = "applied";
+      await abWriteJson(AB_STATE_PATH, result.state);
+      const entry = spec.name + "/index.html";
+      try {
+        const r = await postJson("/api/preview/start",
+          { entry, share: false });
+        if (r.error) throw new Error(r.error);
+        const body = addMsg("SYSTEM", "▶ Preview " +
+          "serving " + entry + " with live reload.");
+        const row = document.createElement("div");
+        row.className = "optRow";
+        const btn = document.createElement("button");
+        btn.textContent = "Open web preview";
+        btn.onclick = () => openWebPreview();
+        row.appendChild(btn);
+        body.appendChild(row);
+      } catch (e) {
+        addMsg("SYSTEM", "Preview did not start (" + e +
+          ") - open Tools -> Web preview and use " +
+          "entry " + entry + ".");
+      }
+      await openFile(entry);
+    },
+  });
+}
+async function abStartFromIdea(idea) {
+  if (abRunning || agentRunning) {
+    addMsg("SYSTEM", "A build or agent task is " +
+      "already running.");
+    return;
+  }
+  abRunning = true;
+  agentRunning = true;
+  agentPillShow("🏗 Blueprint…");
+  addMsg("YOU", "🏗 Build an app: " + idea);
+  let bp = null;
+  try {
+    bp = await abBlueprint(abDeps(), idea);
+  } catch (e) {
+    addMsg("SYSTEM", "🏗 Blueprint failed: " + e);
+  }
+  abRunning = false;
+  agentRunning = false;
+  agentPillHide();
+  if (!bp) return;
+  if (!bp.ok) {
+    addMsg("SYSTEM", "🏗 The model could not produce " +
+      "a valid blueprint after one repair round:\n- " +
+      (bp.errors || []).join("\n- ") +
+      "\nNothing was scaffolded or generated. Try a " +
+      "simpler or more specific idea.");
+    return;
+  }
+  const spec = bp.spec;
+  await abWriteJson(AB_SPEC_PATH, spec);
+  const state = abNewState(spec);
+  await abWriteJson(AB_STATE_PATH, state);
+  const body = addMsg("GHOST",
+    abRenderBlueprint(spec) +
+    "\n\nSaved as " + AB_SPEC_PATH + " - you can open " +
+    "and edit it; approving re-reads the file, so " +
+    "your edits are what gets built (validated " +
+    "again before anything generates).");
+  const row = document.createElement("div");
+  row.className = "optRow";
+  const go = document.createElement("button");
+  go.textContent = "🏗 Approve blueprint - build it";
+  go.onclick = async () => {
+    row.remove();
+    const edited = await abReadJson(AB_SPEC_PATH);
+    const effective = edited || spec;
+    const v = abValidateSpec(effective,
+      { templates: TEMPLATES.map((t) => t.id) });
+    if (!v.ok) {
+      addMsg("SYSTEM", "🏗 Edited blueprint is " +
+        "invalid:\n- " + v.errors.join("\n- ") +
+        "\nNothing was generated.");
+      return;
+    }
+    const st = abNewState(effective);
+    st.approved = true;
+    await abWriteJson(AB_SPEC_PATH, effective);
+    await abWriteJson(AB_STATE_PATH, st);
+    abRunBuild(effective, st);
+  };
+  const no = document.createElement("button");
+  no.textContent = "Discard blueprint";
+  no.onclick = () => {
+    row.remove();
+    addMsg("SYSTEM", "Blueprint discarded. Nothing " +
+      "was scaffolded or generated.");
+  };
+  row.appendChild(go);
+  row.appendChild(no);
+  body.appendChild(row);
+}
+async function openAppBuilder() {
+  if (sshRefuse()) return;
+  hideTools();
+  $("todoTitle").textContent = "🏗 Build an app (AI)";
+  const box = $("todoResults");
+  box.textContent = "";
+  $("todoPanel").classList.remove("hidden");
+  box.appendChild(tgRow("Describe an app in one line. " +
+    "Ghost drafts a blueprint for your approval, " +
+    "scaffolds a PWA, generates each file with the " +
+    "on-device model, smoke-checks it, and stages " +
+    "everything for one whole-app review. Offline; " +
+    "data stays on this device."));
+  const state = await abReadJson(AB_STATE_PATH);
+  const spec = await abReadJson(AB_SPEC_PATH);
+  if (state && spec && state.status !== "done" &&
+      state.status !== "rejected") {
+    const doneCount = Object.values(state.files || {})
+      .filter((f) => f.status === "staged" ||
+        f.status === "applied").length;
+    const total = Object.keys(state.files || {}).length;
+    box.appendChild(tgRow("Saved build: " + state.name +
+      " (" + doneCount + "/" + total + " files, " +
+      state.status + ")."));
+    const resume = document.createElement("button");
+    resume.type = "button";
+    resume.textContent = "▶ Resume building " +
+      state.name;
+    resume.onclick = () => {
+      $("todoPanel").classList.add("hidden");
+      if (state.approved) abRunBuild(spec, state);
+      else abStartFromIdea(spec.summary || state.name);
+    };
+    box.appendChild(resume);
+  }
+  const input = document.createElement("input");
+  input.type = "text";
+  input.placeholder =
+    "e.g. habit tracker with daily check-ins";
+  input.setAttribute("aria-label", "App idea");
+  input.style.width = "100%";
+  box.appendChild(input);
+  const go = document.createElement("button");
+  go.type = "button";
+  go.textContent = "Draft blueprint";
+  go.onclick = () => {
+    const idea = input.value.trim();
+    if (!idea) return;
+    $("todoPanel").classList.add("hidden");
+    abStartFromIdea(idea);
+  };
+  box.appendChild(go);
+}
+$("toolAppBuilder").onclick = openAppBuilder;
 
 /* ---------------- boot ---------------- */
 loadFiles();
