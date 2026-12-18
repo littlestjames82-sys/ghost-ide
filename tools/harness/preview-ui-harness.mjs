@@ -409,10 +409,16 @@ ck("PV server: the external-edit poller exists on "
    serverPy.includes("PREVIEW_POLL_SECONDS = 1.5") &&
    ideServer.includes("PV_POLL_MS = 1500"));
 ck("PV phone: LAN sharing rebinds the socket and "
-   + "stopping binds back",
+   + "stopping binds back (two owners since Companion: "
+   + "preview share OR companion, loopback only when "
+   + "both are off)",
    ideServer.includes("synchronized void setLanBound(")
-   && ideServer.includes("setLanBound(share);")
-   && ideServer.includes("setLanBound(false);"));
+   && ideServer.includes("private void updateLanBound()")
+   && ideServer.includes("previewShare = pvActive && pvShare;")
+   && ideServer.includes("boolean companionOn = companion != null")
+   && ideServer.includes(
+     "setLanBound(previewShare || companionOn);")
+   && count(ideServer, "updateLanBound();") >= 3);
 
 /* ---------- servers: the snippet is one string ---- */
 const pySnippet = execFileSync("python3", ["-c",

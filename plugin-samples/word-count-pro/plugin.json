@@ -1,0 +1,13 @@
+{
+  "actions": [
+    {
+      "id": "count",
+      "title": "Word count (pro)"
+    }
+  ],
+  "author": "Ghost Developer Studio",
+  "description": "Word, character and line counts with top words and reading time, for the current file or selection.",
+  "id": "word-count-pro",
+  "name": "Word Count Pro",
+  "version": "1.0.0"
+}
