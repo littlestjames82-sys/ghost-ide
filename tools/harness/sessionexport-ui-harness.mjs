@@ -113,15 +113,15 @@ ck("SX web: the generator emits no script element " +
 ck("SX census: the raw-HTML census in main.js is " +
    "unchanged at 101",
    (src.match(/innerHTML/g) || []).length === 101);
-ck("SX train: version sources at 3.72.0 / 271, " +
+ck("SX train: version sources at 3.73.0 / 272, " +
    "permissions still exactly 8",
-   serverPy.includes('APP_VERSION = "3.72.0"') &&
+   serverPy.includes('APP_VERSION = "3.73.0"') &&
    ideServer.includes(
-     'static final String VERSION = "3.72.0";') &&
+     'static final String VERSION = "3.73.0";') &&
    manifestXml.includes(
-     'android:versionName="3.72.0"') &&
+     'android:versionName="3.73.0"') &&
    manifestXml.includes(
-     'android:versionCode="271"') &&
+     'android:versionCode="272"') &&
    count(manifestXml, "uses-permission") === 8);
 
 /* ---------- live drives ---------- */

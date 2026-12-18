@@ -297,14 +297,14 @@ ck("GL census unchanged: 220 desktop / 175 Java, " +
   (ideServer.match(/path\.equals\("\/api/g) || [])
     .length === 175 &&
   !glue.includes("/api/glance"));
-ck("GL version train is 3.72.0 / 271",
-  serverPy.includes('APP_VERSION = "3.72.0"') &&
+ck("GL version train is 3.73.0 / 272",
+  serverPy.includes('APP_VERSION = "3.73.0"') &&
   ideServer.includes(
-    'static final String VERSION = "3.72.0"') &&
+    'static final String VERSION = "3.73.0"') &&
   manifestXml.includes(
-    'android:versionName="3.72.0"') &&
+    'android:versionName="3.73.0"') &&
   manifestXml.includes(
-    'android:versionCode="271"'));
+    'android:versionCode="272"'));
 
 console.log("GLANCE (v3.71): " + passed +
   " passed, " + failed + " failed");

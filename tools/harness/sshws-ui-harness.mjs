@@ -222,11 +222,11 @@ if (assemble === null) {
 }
 ck("SSHWS versions: 3.64.0 / 259 across the sources, " +
    "permissions still exactly 8",
-   manifestXml.includes('android:versionName="3.72.0"') &&
-   manifestXml.includes('android:versionCode="271"') &&
+   manifestXml.includes('android:versionName="3.73.0"') &&
+   manifestXml.includes('android:versionCode="272"') &&
    count(manifestXml, "<uses-permission") === 8 &&
-   serverPy.includes('APP_VERSION = "3.72.0"') &&
-   ideServer.includes('VERSION = "3.72.0"'));
+   serverPy.includes('APP_VERSION = "3.73.0"') &&
+   ideServer.includes('VERSION = "3.73.0"'));
 
 console.log("SSHWS HARNESS: " + passed + " passed, " +
             failed + " failed, " + skipped + " skipped");
