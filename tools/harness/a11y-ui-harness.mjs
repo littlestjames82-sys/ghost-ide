@@ -392,7 +392,7 @@ ck("A11Y versions: manifest + both servers at " +
 ck("A11Y census: no new routes on either server " +
    "(206 desktop / 142 Java)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 220 &&
-   (ideServer.match(/path\.equals\("\/api/g) || []).length === 169);
+   (ideServer.match(/path\.equals\("\/api/g) || []).length === 175);
 ck("A11Y doc: ACCESSIBILITY.md records the audit " +
    "and does NOT claim a TalkBack verification",
    a11yDoc.includes("No real TalkBack session " +

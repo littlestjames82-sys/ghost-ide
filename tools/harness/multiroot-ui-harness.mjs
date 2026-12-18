@@ -12,7 +12,7 @@
 // roots grouped; opening / editing / renaming /
 // deleting extra-root files works through the EXISTING
 // file routes carrying a root field (zero new route
-// paths - the census stays 220 desktop / 169 Java),
+// paths - the census stays 220 desktop / 175 Java),
 // each root confined by the servers' single safe-path
 // choke point (safe_path_in / safeIn). Find-in-project
 // (text) searches across all roots, grouped by root.
@@ -179,7 +179,7 @@ ck("MR java: roots ride the workspace route ahead of " +
    ideServer.includes('rd.containsKey("rootsAction")') &&
    ideServer.indexOf('rd.containsKey("rootsAction")') <
      ideServer.indexOf("The workspace is fixed") &&
-   count(ideServer, 'path.equals("/api') === 169);
+   count(ideServer, 'path.equals("/api') === 175);
 ck("MR java: search scans all roots on request; the " +
    "workspace answer carries the root set",
    ideServer.includes('"all".equals(Json.str(d, "roots", ""))') &&

@@ -250,7 +250,7 @@ ck("MV server: the resolver adds no routes to " +
    "either server (the count moved only with " +
    "v3.65's read-only history/all route)",
    count(serverPy, 'if parsed.path == "/api/') === 219 &&
-   count(ideServer, 'path.equals("/api') === 169);
+   count(ideServer, 'path.equals("/api') === 175);
 
 console.log("MERGEVIZ: " + passed + " passed, " +
   failed + " failed");

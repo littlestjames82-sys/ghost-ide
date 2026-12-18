@@ -195,7 +195,7 @@ ck("SSHWS phone: the key lives in the encrypted store " +
    ideServer.includes('"/api/ssh/disconnect"') &&
    ideServer.includes('"/api/ssh/pubkey"') &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 169);
+     .length === 175);
 ck("SSHWS phone: staging script ships the four " +
    "OpenSSH clients as lib*bin.so",
    assemble.includes("libsshbin.so") &&

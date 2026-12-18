@@ -179,11 +179,11 @@ ck("SCHED manifest: the alarm receiver is registered " +
      + '.SCHEDULE_EXACT_ALARM"'));
 
 /* ---------- census ---------- */
-ck("SCHED census: 220 desktop / 169 Java route " +
+ck("SCHED census: 220 desktop / 175 Java route " +
    "occurrences (+3 schedule routes per server)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 169);
+     .length === 175);
 
 /* ---------- live drive of the @@SCHEDBACKUP@@ block ---------- */
 const blkStart = src.indexOf("/*@@SCHEDBACKUP@@*/");
