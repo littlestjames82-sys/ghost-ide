@@ -28,7 +28,7 @@
 // While a remote workspace is open, run/git/agent/
 // search/LSP/diagnostics refuse with one honest
 // message in the web layer AND on both servers.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const home = process.env.HOME;
 const ide = home + "/workspace/ghost-ide/";
@@ -40,14 +40,26 @@ const serverPy = readFileSync(ide + "server.py", "utf8");
 const ideServer = readFileSync(shell + "IdeServer.java", "utf8");
 const sshRemote = readFileSync(shell + "SshRemote.java", "utf8");
 const keystore = readFileSync(shell + "GitTokenKeystore.java", "utf8");
-const assemble = readFileSync(apk +
-  "python-runtime/assemble_ssh.py", "utf8");
+// assemble_ssh.py lives only in the local release tree
+// (never tracked in ghostide-android), so a fresh CI
+// checkout cannot read it. When absent, the staging
+// check below is a loud, counted SKIP; when present
+// (release tree) it is asserted in full, and a
+// present-but-wrong script still fails.
+const assemblePath = apk +
+  "python-runtime/assemble_ssh.py";
+const assemble = existsSync(assemblePath)
+  ? readFileSync(assemblePath, "utf8") : null;
 const manifestXml = readFileSync(apk +
   "app/src/main/AndroidManifest.xml", "utf8");
-let passed = 0, failed = 0;
+let passed = 0, failed = 0, skipped = 0;
 const ck = (n, c) => {
   console.log((c ? "PASS " : "FAIL ") + n);
   c ? passed++ : failed++;
+};
+const skip = (n, why) => {
+  console.log("SKIP " + n + " (" + why + ")");
+  skipped++;
 };
 const count = (s, sub) => s.split(sub).length - 1;
 
@@ -196,12 +208,18 @@ ck("SSHWS phone: the key lives in the encrypted store " +
    ideServer.includes('"/api/ssh/pubkey"') &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
      .length === 175);
-ck("SSHWS phone: staging script ships the four " +
-   "OpenSSH clients as lib*bin.so",
-   assemble.includes("libsshbin.so") &&
-   assemble.includes("libsftpbin.so") &&
-   assemble.includes("libsshkeygenbin.so") &&
-   assemble.includes("libsshkeyscanbin.so"));
+if (assemble === null) {
+  skip("SSHWS phone: staging script ships the four " +
+       "OpenSSH clients as lib*bin.so",
+       "assemble_ssh.py untracked, absent in CI checkout");
+} else {
+  ck("SSHWS phone: staging script ships the four " +
+     "OpenSSH clients as lib*bin.so",
+     assemble.includes("libsshbin.so") &&
+     assemble.includes("libsftpbin.so") &&
+     assemble.includes("libsshkeygenbin.so") &&
+     assemble.includes("libsshkeyscanbin.so"));
+}
 ck("SSHWS versions: 3.64.0 / 259 across the sources, " +
    "permissions still exactly 8",
    manifestXml.includes('android:versionName="3.72.0"') &&
@@ -211,5 +229,5 @@ ck("SSHWS versions: 3.64.0 / 259 across the sources, " +
    ideServer.includes('VERSION = "3.72.0"'));
 
 console.log("SSHWS HARNESS: " + passed + " passed, " +
-            failed + " failed");
+            failed + " failed, " + skipped + " skipped");
 process.exit(failed ? 1 : 0);
