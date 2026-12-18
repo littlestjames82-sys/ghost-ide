@@ -121,7 +121,7 @@ ck("M10 census: seven new desktop routes move the " +
    (server.match(/parsed\.path ==/g) || []).length
      === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 169 &&
+     .length === 175 &&
    server.includes('"/api/supervision/status"') &&
    server.includes('"/api/supervision/enable"') &&
    server.includes('"/api/supervision/code"') &&

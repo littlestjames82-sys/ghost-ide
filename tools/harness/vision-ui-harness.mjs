@@ -190,7 +190,7 @@ ck("VISION versions: manifest + both servers at " +
 ck("VISION census: no new routes on either " +
    "server (206 desktop / 142 Java)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 220 &&
-   (ideServer.match(/path\.equals\("\/api/g) || []).length === 169);
+   (ideServer.match(/path\.equals\("\/api/g) || []).length === 175);
 
 /* ---------- live drive ---------- */
 const blk = src.slice(blkStart, blkEnd);

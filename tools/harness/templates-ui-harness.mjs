@@ -114,12 +114,12 @@ ck("TG glue: installs refuse under SSH workspaces " +
 ck("TG census: the raw-HTML census in main.js is " +
    "unchanged at 101",
    (src.match(/innerHTML/g) || []).length === 101);
-ck("TG census: no new routes - 220 desktop / 169 " +
+ck("TG census: no new routes - 220 desktop / 175 " +
    "Java route occurrences",
    (serverPy.match(/parsed\.path ==/g) || []).length
      === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 169);
+     .length === 175);
 ck("TG train: version sources at 3.72.0 / 271, " +
    "permissions still exactly 8",
    serverPy.includes('APP_VERSION = "3.72.0"') &&

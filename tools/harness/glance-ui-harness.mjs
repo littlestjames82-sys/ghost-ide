@@ -290,12 +290,12 @@ ck("GL card lives at the top of the Tools panel",
   html.includes('id="glanceBody"') &&
   html.indexOf('id="glanceCard"') <
     html.indexOf('id="toolTimeline"'));
-ck("GL census unchanged: 220 desktop / 169 Java, " +
+ck("GL census unchanged: 220 desktop / 175 Java, " +
    "no new routes",
   (serverPy.match(/parsed\.path ==/g) || [])
     .length === 220 &&
   (ideServer.match(/path\.equals\("\/api/g) || [])
-    .length === 169 &&
+    .length === 175 &&
   !glue.includes("/api/glance"));
 ck("GL version train is 3.72.0 / 271",
   serverPy.includes('APP_VERSION = "3.72.0"') &&

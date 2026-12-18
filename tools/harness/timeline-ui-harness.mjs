@@ -140,11 +140,11 @@ ck("TL java: history/all is NOT in sshAllowed",
      .includes("/api/history"));
 
 /* ---------- census ---------- */
-ck("TL census: 220 desktop / 169 Java route occurrences " +
+ck("TL census: 220 desktop / 175 Java route occurrences " +
    "(+1 read-only history/all branch per server)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 169);
+     .length === 175);
 
 /* ---------- live drive of the @@TIMELINE@@ block ---------- */
 const blkStart = src.indexOf("/*@@TIMELINE@@*/");

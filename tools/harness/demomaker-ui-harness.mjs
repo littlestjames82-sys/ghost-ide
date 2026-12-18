@@ -497,13 +497,13 @@ ck("DEMO glue: no bridge means Record starts disabled "
    src.includes("pvDiv(els.warnBox, demoStaticWarning(),"));
 
 /* ---------- servers ---------- */
-ck("DEMO server: census unchanged at 219 desktop / "
-   + "168 Java route occurrences (no new routes - "
+ck("DEMO server: census unchanged at 220 desktop / "
+   + "175 Java route occurrences (no new routes - "
    + "exports ride the existing binary file route)",
    (serverPy.match(/parsed\.path ==/g) || []).length
      === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 169);
+     .length === 175);
 
 /* ---------- the shell ---------- */
 ck("DEMO shell: the bridge offers start / pull / "

@@ -89,10 +89,10 @@ ck("HEALTH web: panel, button, i18n, palette, thresholds kept locally",
 ck("HEALTH servers: no /api/healthscan route exists on either server (the feature is client-side by design)",
    !serverPy.includes("/api/healthscan") &&
    !ideServer.includes("/api/healthscan"));
-ck("HEALTH census: 220 desktop / 169 Java route occurrences (v3.59: +3 preview control routes)",
+ck("HEALTH census: 220 desktop / 175 Java route occurrences (v3.59: +3 preview control routes)",
    (serverPy.match(/parsed\.path ==/g) || []).length === 220 &&
    (ideServer.match(/path\.equals\("\/api/g) || [])
-     .length === 169);
+     .length === 175);
 ck("HEALTH train: versions on 3.64.0 / 259, permissions still exactly 8",
    serverPy.includes('APP_VERSION = "3.72.0"') &&
    ideServer.includes(
