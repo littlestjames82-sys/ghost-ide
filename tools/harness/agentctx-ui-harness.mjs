@@ -153,8 +153,10 @@ ck("repo map cache keys on budget",
 ck("no silent 12k/16k agent slices remain",
   !src.includes("content.slice(0, 12000)") &&
   !src.includes("out.slice(0, 16000)"));
-ck("collectChat itself untouched (temp/cap path)",
-  src.includes("messages, temperature: 0.3,"));
+ck("collectChat default temp 0.3, agent passes 0.15",
+  src.includes(
+    "temperature: temperature == null ? 0.3 : temperature") &&
+  src.includes("const AGENT_TEMPERATURE = 0.15;"));
 
 console.log(`RESULT ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
