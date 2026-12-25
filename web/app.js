@@ -10335,6 +10335,12 @@ async function msPost(path, body) {
   }
 }
 async function openModelsPanel() {
+  if (phoneGuardOnAndroid() && window.GhostNative && window.GhostNative.openModels) {
+    hideTools();
+    $("settingsPanel").classList.add("hidden");
+    window.GhostNative.openModels();
+    return;
+  }
   hideTools();
   $("settingsPanel").classList.add("hidden");
   $("todoTitle").textContent = "Model store";
@@ -10488,7 +10494,7 @@ async function renderModelsStore() {
     return;
   if (phoneGuardOnAndroid()) {
     box.textContent = "";
-    msNote(box, "On the phone, models live in the native Models store: open the app menu, then Models. That screen shows this phone's RAM and free storage, which model is recommended for it, and the downloads, with a heat and battery warning before a download starts.");
+    msNote(box, "On the phone, models live in the native Models store. That screen shows this phone's RAM and free storage, which model is recommended for it, and the downloads, with a heat and battery warning before a download starts.");
     return;
   }
   let d;
