@@ -164,11 +164,24 @@ ck("VISION phone: the chat endpoint refuses " +
    ideServer.includes("chatHasImagePart(d)") &&
    ideServer.includes('writeSse(out, "[model error: "') &&
    ideServer.includes("text-only parts array"));
+/* Parse the ALL initializer instead of pinning its
+   exact formatting: the catalog legitimately grows
+   (abliterated V3A/V7A joined the stock four), and
+   the intent is only that ALL holds downloadable
+   text Variants - never the VL descriptor. */
+const allInit = modelsJava.match(
+  /public static final Variant\[\] ALL\s*=\s*\{([^}]*)\};/);
+const allEntries = allInit
+  ? allInit[1].split(",").map((s) => s.trim())
+      .filter(Boolean)
+  : [];
 ck("VISION phone: the VL descriptor is NOT a " +
    "downloadable Variant (not in ALL, no pins)",
    modelsJava.includes("public static final class VisionModel") &&
    modelsJava.includes("public static final VisionModel VISION") &&
-   modelsJava.includes("public static final Variant[] ALL = { V05, V15, V3, V7 };") &&
+   JSON.stringify(allEntries) === JSON.stringify(
+     ["V05", "V15", "V3", "V7", "V3A", "V7A"]) &&
+   !allEntries.includes("VISION") &&
    modelsJava.includes("1930000000L") &&
    modelsJava.includes("670000000L") &&
    modelsJava.includes("NOT in ALL"));
