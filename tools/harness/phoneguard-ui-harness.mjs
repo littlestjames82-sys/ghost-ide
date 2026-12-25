@@ -62,7 +62,10 @@ ck("M6 native: fit bands, recommendation and the " +
    modelsJava.includes("0.6 * totalGB") &&
    modelsJava.includes("0.9 * totalGB") &&
    modelsJava.includes("recommended(long totalRamBytes)") &&
-   modelsJava.includes("if (v == V7) continue;") &&
+   /* Abliterated variants joined the matrix Dec 24,
+      2026: recommendation excludes V7 and both
+      abliterated entries. Pin follows. */
+   modelsJava.includes("if (v == V7 || isAbliterated(v)) continue;") &&
    modelsJava.includes(
      'getString("modelVariant", null)') &&
    modelsJava.includes("totalRamBytes(Context c)") &&
@@ -103,7 +106,8 @@ ck("M6 bundle: block markers, the phone store note, " +
    "and the census unchanged at 101",
    src.includes("/*@@PHONEGUARD@@*/") &&
    src.includes("/*@@PHONEGUARD-END@@*/") &&
-   src.includes("native Models store: open the app menu") &&
+   src.includes("native Models store. That screen") &&
+   src.includes("window.GhostNative.openModels()") &&
    src.includes("PHONE_AGENT_DEFAULT_STEPS = 25") &&
    (src.match(/innerHTML/g) || []).length === 101 &&
    (app.match(/innerHTML/g) || []).length === 101 &&

@@ -6430,6 +6430,19 @@ async function msPost(path, body) {
   }
 }
 async function openModelsPanel() {
+  /* On the phone the store is the native Models
+     screen; open it directly through the bridge.
+     The options-menu entry it also has is
+     unreachable under the NoActionBar theme, so
+     this button is the way in. Older APKs without
+     the bridge fall through to the pointer note. */
+  if (phoneGuardOnAndroid() && window.GhostNative &&
+      window.GhostNative.openModels) {
+    hideTools();
+    $("settingsPanel").classList.add("hidden");
+    window.GhostNative.openModels();
+    return;
+  }
   hideTools();
   $("settingsPanel").classList.add("hidden");
   $("todoTitle").textContent = "Model store";
@@ -6583,8 +6596,7 @@ async function renderModelsStore() {
   if (phoneGuardOnAndroid()) {
     box.textContent = "";
     msNote(box, "On the phone, models live in the "
-      + "native Models store: open the app menu, then "
-      + "Models. That screen shows this phone's RAM "
+      + "native Models store. That screen shows this phone's RAM "
       + "and free storage, which model is recommended "
       + "for it, and the downloads, with a heat and "
       + "battery warning before a download starts.");
@@ -6738,7 +6750,7 @@ async function renderModelsStore() {
    Models store", and before M6 the web panel fetched
    a listing the phone cannot serve and showed the
    server's "no such route" error. On the phone the
-   panel now points at the native store, where the
+   panel now opens the native store, where the
    guards live (real RAM and storage readouts, the
    RAM-based recommendation, the 7B caution, and the
    heat and battery warning before a download or a
